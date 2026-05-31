@@ -18,6 +18,10 @@ DerivedData/
 *.dSYM.zip
 *.dSYM
 
+# Playgrounds
+timeline.xctimeline
+playground.xcworkspace
+
 # Swift Package Manager
 .build/
 .swiftpm/
