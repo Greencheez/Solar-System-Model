@@ -1,0 +1,35 @@
+{
+  "generatedAsset": {
+    "path": "Solar System Model/Voyager2SPICE.bin",
+    "sha256": "8d40512918ece96370dde5891ea7b6f2919759c75ee380581db990cd9114db3e"
+  },
+  "frame": "ECLIPJ2000",
+  "observer": "10 (Sun)",
+  "aberrationCorrection": "NONE",
+  "coverageUTC": {
+    "start": "1977-08-20T15:31:44Z",
+    "stop": "2035-01-01T00:00:00Z"
+  },
+  "kernels": [
+    {
+      "name": "Voyager_2.m05016u.merged.bsp",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/VOYAGER/kernels/spk/Voyager_2.m05016u.merged.bsp",
+      "sha256": "ce66cba12cf77bf3a1097f44142ef978f46656788ed08f9052238a102ed2e706"
+    },
+    {
+      "name": "vgr2.x2100.bsp",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/VOYAGER/kernels/spk/vgr2.x2100.bsp",
+      "sha256": "391f5361773322e2242fb1c81578aeb1fbf9134c3878b2f325e9b8b5f46ad7cb"
+    },
+    {
+      "name": "de440s.bsp",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/de440s.bsp",
+      "sha256": "c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2"
+    },
+    {
+      "name": "naif0012.tls",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/naif0012.tls",
+      "sha256": "678e32bdb5a744117a467cd9601cd6b373f0e9bc9bbde1371d5eee39600a039b"
+    }
+  ]
+}

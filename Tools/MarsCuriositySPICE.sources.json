@@ -1,0 +1,31 @@
+{
+  "generatedAsset": {
+    "path": "Solar System Model/MarsCuriositySPICE.bin",
+    "sha256": "6ad39818facaf5278a1cb2e0d3e8a655e38935c8f6db43a257d7889dfd99fc13"
+  },
+  "frame": "ECLIPJ2000",
+  "observer": "10 (Sun)",
+  "aberrationCorrection": "NONE",
+  "coverageUTC": {
+    "start": "2011-11-26T15:51:06.200Z",
+    "stop": "2012-08-06T05:10:45Z",
+    "stopReason": "Mars atmospheric entry"
+  },
+  "kernels": [
+    {
+      "name": "msl_cruise.bsp",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/MSL/kernels/spk/msl_cruise.bsp",
+      "sha256": "f1fbd33165da8ef740b07484a557a48e5e02bffcf97042ae55a0b5a88386400d"
+    },
+    {
+      "name": "de440s.bsp",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/de440s.bsp",
+      "sha256": "c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2"
+    },
+    {
+      "name": "naif0012.tls",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/naif0012.tls",
+      "sha256": "678e32bdb5a744117a467cd9601cd6b373f0e9bc9bbde1371d5eee39600a039b"
+    }
+  ]
+}

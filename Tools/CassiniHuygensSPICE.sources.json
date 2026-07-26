@@ -1,0 +1,51 @@
+{
+  "generatedAsset": {
+    "path": "Solar System Model/CassiniHuygensSPICE.bin",
+    "sha256": "4ffd3cf89d2902a53167b87137395d0e01730936ed9a2920b5c4b2aa6979a9a1"
+  },
+  "frame": "ECLIPJ2000",
+  "observer": "10 (Sun)",
+  "aberrationCorrection": "NONE",
+  "coverageUTC": {
+    "start": "1997-10-15T09:26:08.390Z",
+    "stop": "2017-09-15T10:43:59Z",
+    "stopReason": "One second before Saturn atmospheric entry"
+  },
+  "kernels": [
+    {
+      "name": "co_1997288_97318_launch_v1.bsp",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/CASSINI/kernels/spk/co_1997288_97318_launch_v1.bsp",
+      "sha256": "b4758f013b20189a75cad7d99458bd98a31c0b2a5bf7723fc5134480500694ea"
+    },
+    {
+      "name": "co_1997319_99311_i_cru_v1.bsp",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/CASSINI/kernels/spk/co_1997319_99311_i_cru_v1.bsp",
+      "sha256": "45fc9a410c08f607f365241d0ae2fdee6773ffe6881624079fac010766843a58"
+    },
+    {
+      "name": "co_1999312_01066_o_cru_v1.bsp",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/CASSINI/kernels/spk/co_1999312_01066_o_cru_v1.bsp",
+      "sha256": "d7ce174e8e46732b91580ae0ba6d3a2a05bb3213e09946993044abcab66eea50"
+    },
+    {
+      "name": "040909R_SCPSE_01066_04199.bsp",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/CASSINI/kernels/spk/040909R_SCPSE_01066_04199.bsp",
+      "sha256": "385dec988ea912b784b13c882a762970f86c1ec55976e5a575645cd625029cb6"
+    },
+    {
+      "name": "180628RU_SCPSE_04183_17258.bsp",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/CASSINI/kernels/spk/180628RU_SCPSE_04183_17258.bsp",
+      "sha256": "1aecba09ee351c6d3bb5d75d34f0e05485702ce2b258365b8298e2ccc62b92e5"
+    },
+    {
+      "name": "de440s.bsp",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/de440s.bsp",
+      "sha256": "c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2"
+    },
+    {
+      "name": "naif0012.tls",
+      "url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/naif0012.tls",
+      "sha256": "678e32bdb5a744117a467cd9601cd6b373f0e9bc9bbde1371d5eee39600a039b"
+    }
+  ]
+}

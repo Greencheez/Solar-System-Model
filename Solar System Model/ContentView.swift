@@ -1,5 +1,6 @@
 import SwiftUI
 import SceneKit
+import Combine
 
 // These conditional imports keep the same ContentView file usable on Apple
 // platforms that expose either UIKit or AppKit. The current project builds as
@@ -26,36 +27,84 @@ enum StarSystem: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-// MARK: - Scene Node Registry
-// SceneKit's recursive name lookup walks the scene graph. This registry pays
-// that traversal cost once when a scene is created, then stores direct node
-// references for all frame-by-frame movement, animation, label, and lock work.
-final class SceneNodeRegistry {
-    private var nodesByName: [String: SCNNode] = [:]
+enum SimulationMode: String, CaseIterable, Identifiable {
+    // New historical replays must follow MISSION_REPLAY_GUIDE.md so they stay
+    // additive to the complete live scene and share one verified data path.
+    case regular = "Live Solar System"
+    case voyager1 = "Voyager 1 Replay"
+    case voyager2 = "Voyager 2 Replay"
+    case marsCuriosity = "Mars Curiosity Replay"
+    case cassiniHuygens = "Cassini-Huygens Replay"
 
-    init(scene: SCNScene? = nil) {
-        if let scene {
-            rebuild(from: scene)
+    var id: String { rawValue }
+
+    var replayStore: MissionReplayEphemerisStore? {
+        switch self {
+        case .regular: nil
+        case .voyager1: MissionReplayStores.voyager1
+        case .voyager2: MissionReplayStores.voyager2
+        case .marsCuriosity: MissionReplayStores.marsCuriosity
+        case .cassiniHuygens: MissionReplayStores.cassiniHuygens
         }
     }
 
-    func rebuild(from scene: SCNScene) {
-        nodesByName.removeAll(keepingCapacity: true)
-        register(subtree: scene.rootNode)
+    var spacecraftName: String? {
+        replayStore?.spacecraftName
     }
 
-    func register(subtree rootNode: SCNNode) {
-        if let name = rootNode.name {
-            nodesByName[name] = rootNode
-        }
-        rootNode.enumerateChildNodes { [weak self] node, _ in
-            guard let name = node.name else { return }
-            self?.nodesByName[name] = node
+    var missionButtonTitle: String {
+        switch self {
+        case .regular: "Live Solar System"
+        case .voyager1: "Voyager 1"
+        case .voyager2: "Voyager 2"
+        case .marsCuriosity: "Mars Curiosity"
+        case .cassiniHuygens: "Cassini-Huygens"
         }
     }
 
-    func node(named name: String) -> SCNNode? {
-        nodesByName[name]
+    var trailColor: (red: CGFloat, green: CGFloat, blue: CGFloat) {
+        switch self {
+        case .regular: (0.75, 0.75, 0.75)
+        case .voyager1: (0.28, 0.72, 1.0)
+        case .voyager2: (0.32, 0.95, 0.78)
+        case .marsCuriosity: (1.0, 0.46, 0.20)
+        case .cassiniHuygens: (0.96, 0.82, 0.30)
+        }
+    }
+}
+
+@MainActor
+final class EphemerisLoadingModel: ObservableObject {
+    enum Phase: Equatable {
+        case loading
+        case ready
+        case failed(String)
+    }
+
+    @Published var phase: Phase = .loading
+    @Published var completedBodies = 0
+    @Published var totalBodies = 1
+    @Published var currentBodyName = "Preparing"
+
+    var progressFraction: Double {
+        guard totalBodies > 0 else { return 0 }
+        return min(max(Double(completedBodies) / Double(totalBodies), 0), 1)
+    }
+
+    func prepare() async {
+        phase = .loading
+        do {
+            try await SolarSystemEphemerisStore.shared.prepareForSimulation { [weak self] completed, total, bodyName in
+                self?.completedBodies = completed
+                self?.totalBodies = max(total, 1)
+                self?.currentBodyName = bodyName
+            }
+            completedBodies = totalBodies
+            currentBodyName = "Ready"
+            phase = .ready
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
     }
 }
 
@@ -65,48 +114,53 @@ struct ContentView: View {
     // camera position, initial skybox position, and fresh planet animations.
     @State private var resetID = 0
     @State private var timeAcceleration: CGFloat = 1
+    @State private var isTimePaused = false
     @State private var isLockMenuOpen = true
+    @State private var isMissionMenuOpen = true
     @State private var lockedObjectName: String?
     @State private var cameraSpeedAUPerSecond: CGFloat = 0
     @State private var simulationElapsedSeconds: TimeInterval = 0
+    @State private var simulationStartDate = Date()
     @State private var selectedStarSystem: StarSystem = .solarSystem
-
-    private static let simulationStartDate = DateComponents(
-        calendar: Calendar(identifier: .gregorian),
-        timeZone: TimeZone(secondsFromGMT: 0),
-        year: 2026,
-        month: 6,
-        day: 1,
-        hour: 0,
-        minute: 0,
-        second: 0
-    ).date!
-    private static let simulationDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss 'UTC'"
-        return formatter
-    }()
+    @State private var simulationMode: SimulationMode = .regular
+    @State private var isSceneReady = false
+    @State private var pendingSimulationMode: SimulationMode?
+    @StateObject private var ephemerisLoading = EphemerisLoadingModel()
 
     var body: some View {
         ZStack {
-            // The SceneKit view owns the entire interactive 3D experience.
-            // SwiftUI is only used here as the app shell and lightweight title overlay.
-            StarfieldSceneView(
-                resetID: resetID,
-                starSystem: selectedStarSystem,
-                timeAcceleration: timeAcceleration,
-                lockedObjectName: lockedObjectName,
-                simulationElapsedSeconds: $simulationElapsedSeconds,
-                cameraSpeedAUPerSecond: $cameraSpeedAUPerSecond
-            )
-                .ignoresSafeArea()
+            if ephemerisLoading.phase == .ready {
+                // The SceneKit view owns the entire interactive 3D experience.
+                // SwiftUI is only used here as the app shell and lightweight title overlay.
+                StarfieldSceneView(
+                    resetID: resetID,
+                    starSystem: selectedStarSystem,
+                    simulationMode: simulationMode,
+                    simulationStartDate: simulationStartDate,
+                    timeAcceleration: timeAcceleration,
+                    isTimePaused: isTimePaused,
+                    lockedObjectName: lockedObjectName,
+                    simulationElapsedSeconds: $simulationElapsedSeconds,
+                    cameraSpeedAUPerSecond: $cameraSpeedAUPerSecond,
+                    sceneReady: {
+                        isSceneReady = true
+                        pendingSimulationMode = nil
+                    }
+                )
+                    .ignoresSafeArea()
+            }
 
-            VStack {
-                HStack(alignment: .top) {
+            if ephemerisLoading.phase != .ready || !isSceneReady {
+                ephemerisLoadingView
+                    .zIndex(100)
+            }
+
+            if ephemerisLoading.phase == .ready {
+                VStack {
+                    HStack(alignment: .top) {
                     // The title overlay confirms what the user is viewing without
                     // interfering with the full-screen SceneKit navigation surface.
-                    Text(selectedStarSystem.rawValue)
+                    Text(simulationMode.replayStore != nil ? simulationMode.rawValue : selectedStarSystem.rawValue)
                         .font(.largeTitle).bold()
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.6), radius: 8, x: 0, y: 2)
@@ -118,7 +172,9 @@ struct ContentView: View {
                     }
                     .pickerStyle(.menu)
                     .frame(maxWidth: 190)
+                    .disabled(simulationMode.replayStore != nil)
                     .onChange(of: selectedStarSystem) {
+                        isSceneReady = false
                         lockedObjectName = nil
                         cameraSpeedAUPerSecond = 0
                     }
@@ -143,16 +199,29 @@ struct ContentView: View {
                             .shadow(color: .black.opacity(0.65), radius: 5, x: 0, y: 2)
 
                         Button {
-                            timeAcceleration = min(1_000_000_000, timeAcceleration * 10)
+                            timeAcceleration = min(maximumTimeAcceleration, timeAcceleration * 10)
                         } label: {
                             Label("Faster", systemImage: "plus")
                         }
 
                         Button {
+                            isTimePaused.toggle()
+                        } label: {
+                            Label(
+                                isTimePaused ? "Resume" : "Pause",
+                                systemImage: isTimePaused ? "play.fill" : "pause.fill"
+                            )
+                        }
+
+                        Button {
+                            isSceneReady = false
                             resetID += 1
                             timeAcceleration = 1
+                            isTimePaused = false
                             lockedObjectName = nil
                             cameraSpeedAUPerSecond = 0
+                            simulationStartDate = simulationMode.replayStore?.missionStartDate
+                                ?? Date()
                             simulationElapsedSeconds = 0
                         } label: {
                             Label("Reset", systemImage: "arrow.counterclockwise")
@@ -163,14 +232,16 @@ struct ContentView: View {
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.55), radius: 6, x: 0, y: 2)
                 }
-                Spacer()
-            }
-            .padding()
+                    Spacer()
+                }
+                .padding()
 
-            VStack {
-                HStack(spacing: 16) {
+                VStack {
+                    HStack(spacing: 16) {
                     Text("Speed \(formattedSpeed(cameraSpeedAUPerSecond * StarfieldSceneFactory.kilometersPerAstronomicalUnit)) km/s")
+                        .frame(width: 285, alignment: .trailing)
                     Text(formattedSimulationTime)
+                        .frame(width: 245, alignment: .leading)
                 }
                 .font(.headline.monospacedDigit())
                 .foregroundStyle(.white)
@@ -179,12 +250,12 @@ struct ContentView: View {
                 .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
                 .shadow(color: .black.opacity(0.55), radius: 6, x: 0, y: 2)
 
-                Spacer()
-            }
-            .padding(.top, 58)
+                    Spacer()
+                }
+                .padding(.top, 58)
 
-            HStack {
-                VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 10) {
                     Button {
                         isLockMenuOpen.toggle()
                     } label: {
@@ -197,7 +268,10 @@ struct ContentView: View {
 
                     if isLockMenuOpen {
                         VStack(alignment: .leading, spacing: 8) {
-                            ForEach(StarfieldSceneFactory.objectNames(for: selectedStarSystem), id: \.self) { name in
+                            ForEach(StarfieldSceneFactory.objectNames(
+                                for: selectedStarSystem,
+                                simulationMode: simulationMode
+                            ), id: \.self) { name in
                                 Toggle(isOn: Binding(
                                     get: { lockedObjectName == name },
                                     set: { isLocked in
@@ -213,16 +287,186 @@ struct ContentView: View {
                         .background(.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
-                .padding()
+                    .padding()
 
-                Spacer()
+                    Spacer()
+                }
+
+                VStack {
+                    Spacer()
+
+                    VStack(alignment: .trailing, spacing: 10) {
+                        Button {
+                            isMissionMenuOpen.toggle()
+                        } label: {
+                            Label(
+                                isMissionMenuOpen ? "Hide Missions" : "Missions",
+                                systemImage: "sidebar.right"
+                            )
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.black.opacity(0.45))
+                        .foregroundStyle(.white)
+                        .shadow(color: .black.opacity(0.55), radius: 6, x: 0, y: 2)
+
+                        if isMissionMenuOpen {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Mission Replays")
+                                    .font(.headline)
+                                    .foregroundStyle(.white)
+
+                                ForEach(
+                                    SimulationMode.allCases.filter { $0 != .regular }
+                                ) { mission in
+                                    Button {
+                                        beginModeTransition(
+                                            to: simulationMode == mission
+                                            ? .regular
+                                            : mission
+                                        )
+                                    } label: {
+                                        Label(
+                                            mission.missionButtonTitle,
+                                            systemImage: simulationMode == mission
+                                                ? "stop.circle.fill"
+                                                : "play.circle.fill"
+                                        )
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(pendingSimulationMode != nil)
+                                    .tint(
+                                        simulationMode == mission
+                                            ? .blue.opacity(0.8)
+                                            : .black.opacity(0.45)
+                                    )
+                                }
+                            }
+                            .padding(12)
+                            .frame(width: 180)
+                            .background(
+                                .black.opacity(0.45),
+                                in: RoundedRectangle(cornerRadius: 8)
+                            )
+                        }
+                    }
+                    .padding(.trailing, 18)
+
+                    Spacer()
+                }
+                .frame(
+                    maxWidth: .infinity,
+                    maxHeight: .infinity,
+                    alignment: .trailing
+                )
+                .zIndex(20)
             }
+        }
+        .task {
+            await ephemerisLoading.prepare()
+        }
+        .onChange(of: lockedObjectName) {
+            if lockedObjectName != nil {
+                timeAcceleration = min(timeAcceleration, 100_000)
+            }
+        }
+        .onChange(of: simulationMode) {
+            switchSimulationMode()
         }
     }
 
+    private var maximumTimeAcceleration: CGFloat {
+        lockedObjectName == nil ? 1_000_000_000 : 100_000
+    }
+
+    private func beginModeTransition(to mode: SimulationMode) {
+        guard mode != simulationMode, pendingSimulationMode == nil else { return }
+        pendingSimulationMode = mode
+        isSceneReady = false
+
+        // Give SwiftUI one frame to present the loading overlay before the
+        // synchronous SceneKit scene construction begins on the main thread.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            simulationMode = mode
+        }
+    }
+
+    private func switchSimulationMode() {
+        selectedStarSystem = .solarSystem
+        isSceneReady = false
+        resetID += 1
+        timeAcceleration = 1
+        isTimePaused = false
+        lockedObjectName = nil
+        cameraSpeedAUPerSecond = 0
+        simulationElapsedSeconds = 0
+        simulationStartDate = simulationMode.replayStore?.missionStartDate ?? Date()
+    }
+
+    private var ephemerisLoadingView: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 18) {
+                Text(loadingTitle)
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(.white)
+
+                switch ephemerisLoading.phase {
+                case .loading:
+                    ProgressView(value: ephemerisLoading.progressFraction)
+                        .progressViewStyle(.linear)
+                        .tint(.white)
+                        .frame(width: 360)
+                    Text("\(ephemerisLoading.completedBodies) / \(ephemerisLoading.totalBodies) ephemerides")
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.9))
+                    Text(ephemerisLoading.currentBodyName)
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.65))
+                case .ready:
+                    ProgressView()
+                        .controlSize(.large)
+                        .tint(.white)
+                    Text("Building scene and orbital paths")
+                        .font(.headline)
+                        .foregroundStyle(.white.opacity(0.9))
+                    Text("Preparing the first rendered frame…")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.65))
+                case .failed(let message):
+                    Text("Unable to load JPL Horizons data")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.7))
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 460)
+                    Button {
+                        Task { await ephemerisLoading.prepare() }
+                    } label: {
+                        Label("Retry", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(32)
+        }
+    }
+
+    private var loadingTitle: String {
+        guard let pendingSimulationMode else { return "Loading Solar System" }
+        return pendingSimulationMode.replayStore == nil
+            ? "Returning to Live Solar System"
+            : "Loading \(pendingSimulationMode.rawValue)"
+    }
+
     private var formattedSimulationTime: String {
-        let simulatedDate = Self.simulationStartDate.addingTimeInterval(simulationElapsedSeconds)
-        return Self.simulationDateFormatter.string(from: simulatedDate)
+        let simulatedDate = simulationStartDate.addingTimeInterval(simulationElapsedSeconds)
+        let formatter = DateFormatter()
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss 'UTC'"
+        return formatter.string(from: simulatedDate)
     }
 
     private func formattedSpeed(_ speed: CGFloat) -> String {
@@ -245,16 +489,20 @@ struct StarfieldSceneView: UIViewRepresentable {
     // compares it with the last handled value to decide whether to rebuild.
     let resetID: Int
     let starSystem: StarSystem
+    let simulationMode: SimulationMode
+    let simulationStartDate: Date
     let timeAcceleration: CGFloat
+    let isTimePaused: Bool
     let lockedObjectName: String?
     @Binding var simulationElapsedSeconds: TimeInterval
     @Binding var cameraSpeedAUPerSecond: CGFloat
+    let sceneReady: () -> Void
 
     func makeUIView(context: Context) -> SCNView {
         // Create the SceneKit view, attach the generated scene, and enable
         // SceneKit's built-in camera controls for UIKit platforms.
         let scnView = InteractiveSCNView_iOS()
-        let scene = StarfieldSceneFactory.makeScene(for: starSystem)
+        let scene = StarfieldSceneFactory.makeScene(for: starSystem, simulationMode: simulationMode)
         scnView.scene = scene
         scnView.backgroundColor = .black
         scnView.allowsCameraControl = true
@@ -267,6 +515,7 @@ struct StarfieldSceneView: UIViewRepresentable {
         scene.rootNode.addChildNode(cameraNode)
         scnView.pointOfView = cameraNode
         scnView.navigationCamera = cameraNode
+        scnView.sceneReadyHandler = sceneReady
         StarfieldSceneFactory.moveSkySphere(in: scene, to: cameraNode.position)
 
         return scnView
@@ -274,9 +523,19 @@ struct StarfieldSceneView: UIViewRepresentable {
 
     func updateUIView(_ uiView: SCNView, context: Context) {
         guard let interactiveView = uiView as? InteractiveSCNView_iOS else { return }
-        interactiveView.resetSimulationIfNeeded(resetID: resetID, starSystem: starSystem)
+        interactiveView.resetSimulationIfNeeded(
+            resetID: resetID,
+            starSystem: starSystem,
+            simulationMode: simulationMode
+        )
         interactiveView.applyTimeAcceleration(timeAcceleration)
-        StarfieldSceneFactory.applySimulationTime(simulationElapsedSeconds, to: uiView.scene)
+        interactiveView.setTimePaused(isTimePaused)
+        StarfieldSceneFactory.applySimulationTime(
+            simulationElapsedSeconds,
+            simulationDate: simulationStartDate.addingTimeInterval(simulationElapsedSeconds),
+            simulationMode: simulationMode,
+            to: uiView.scene
+        )
     }
 }
 
@@ -285,6 +544,8 @@ final class InteractiveSCNView_iOS: SCNView {
     weak var navigationCamera: SCNNode?
     private var currentResetID: Int?
     private var currentStarSystem: StarSystem?
+    private var currentSimulationMode: SimulationMode?
+    var sceneReadyHandler: (() -> Void)?
 
     override var canBecomeFirstResponder: Bool { true }
 
@@ -308,14 +569,23 @@ final class InteractiveSCNView_iOS: SCNView {
         ]
     }
 
-    func resetSimulationIfNeeded(resetID: Int, starSystem: StarSystem) {
+    func resetSimulationIfNeeded(
+        resetID: Int,
+        starSystem: StarSystem,
+        simulationMode: SimulationMode
+    ) {
         // SwiftUI may call updateUIView often. This guard makes reset happen
         // only when the button has actually requested a new simulation state.
-        guard currentResetID != resetID || currentStarSystem != starSystem else { return }
+        guard currentResetID != resetID ||
+                currentStarSystem != starSystem ||
+                currentSimulationMode != simulationMode
+        else { return }
         currentResetID = resetID
         currentStarSystem = starSystem
+        currentSimulationMode = simulationMode
+        lastSynchronizedSimulationStartDate = nil
 
-        let scene = StarfieldSceneFactory.makeScene(for: starSystem)
+        let scene = StarfieldSceneFactory.makeScene(for: starSystem, simulationMode: simulationMode)
         self.scene = scene
         backgroundColor = .black
         allowsCameraControl = true
@@ -327,10 +597,15 @@ final class InteractiveSCNView_iOS: SCNView {
         pointOfView = cameraNode
         navigationCamera = cameraNode
         StarfieldSceneFactory.moveSkySphere(in: scene, to: cameraNode.position)
+        DispatchQueue.main.async { [weak self] in self?.sceneReadyHandler?() }
     }
 
     func applyTimeAcceleration(_ factor: CGFloat) {
         StarfieldSceneFactory.applyTimeAcceleration(factor, to: scene)
+    }
+
+    func setTimePaused(_ isPaused: Bool) {
+        scene?.isPaused = isPaused
     }
 
     private func move(by vector: SCNVector3, fast: Bool) {
@@ -379,30 +654,39 @@ struct StarfieldSceneView: NSViewRepresentable {
     // compares it with the last handled value to decide whether to rebuild.
     let resetID: Int
     let starSystem: StarSystem
+    let simulationMode: SimulationMode
+    let simulationStartDate: Date
     let timeAcceleration: CGFloat
+    let isTimePaused: Bool
     let lockedObjectName: String?
     @Binding var simulationElapsedSeconds: TimeInterval
     @Binding var cameraSpeedAUPerSecond: CGFloat
+    let sceneReady: () -> Void
 
     func makeNSView(context: Context) -> InteractiveSCNView_macOS {
         // SCNView is the native macOS view that renders and drives SceneKit.
         // We disable SceneKit's built-in orbit controls because this app uses
         // a first-person/free-flight camera controlled by mouse drag and WASD.
         let scnView = InteractiveSCNView_macOS()
+        scnView.sceneReadyHandler = sceneReady
         scnView.speedUpdateHandler = { speed in
             DispatchQueue.main.async {
                 cameraSpeedAUPerSecond = speed
             }
         }
-        scnView.simulationTimeUpdateHandler = { elapsedSeconds in
-            simulationElapsedSeconds = elapsedSeconds
+        scnView.simulationTickHandler = { elapsedSeconds in
+            DispatchQueue.main.async {
+                simulationElapsedSeconds = elapsedSeconds
+            }
         }
         scnView.resetSimulationIfNeeded(
             resetID: resetID,
             starSystem: starSystem,
-            elapsedSeconds: simulationElapsedSeconds
+            simulationMode: simulationMode
         )
         scnView.applyTimeAcceleration(timeAcceleration)
+        scnView.setTimePaused(isTimePaused)
+        scnView.applySimulationTime(simulationElapsedSeconds, simulationStartDate: simulationStartDate)
         scnView.setLockedObjectName(lockedObjectName)
         return scnView
     }
@@ -414,29 +698,35 @@ struct StarfieldSceneView: NSViewRepresentable {
         nsView.resetSimulationIfNeeded(
             resetID: resetID,
             starSystem: starSystem,
-            elapsedSeconds: simulationElapsedSeconds
+            simulationMode: simulationMode
         )
         nsView.applyTimeAcceleration(timeAcceleration)
+        nsView.setTimePaused(isTimePaused)
+        nsView.applySimulationTime(simulationElapsedSeconds, simulationStartDate: simulationStartDate)
         nsView.setLockedObjectName(lockedObjectName)
+        nsView.sceneReadyHandler = sceneReady
         nsView.speedUpdateHandler = { speed in
             DispatchQueue.main.async {
                 cameraSpeedAUPerSecond = speed
             }
         }
-        nsView.simulationTimeUpdateHandler = { elapsedSeconds in
-            simulationElapsedSeconds = elapsedSeconds
+        nsView.simulationTickHandler = { elapsedSeconds in
+            DispatchQueue.main.async {
+                simulationElapsedSeconds = elapsedSeconds
+            }
         }
     }
 }
 
-final class InteractiveSCNView_macOS: SCNView {
+final class InteractiveSCNView_macOS: SCNView, SCNSceneRendererDelegate {
     // MARK: Camera State
     // These properties track the active camera, mouse-look rotation, currently
     // pressed movement keys, and a timer that updates movement every frame.
     weak var navigationCamera: SCNNode?
     var speedUpdateHandler: ((CGFloat) -> Void)?
-    var simulationTimeUpdateHandler: ((TimeInterval) -> Void)?
-    private let nodeRegistry = SceneNodeRegistry()
+    var simulationTickHandler: ((TimeInterval) -> Void)?
+    var sceneReadyHandler: (() -> Void)?
+    private var isWaitingForFirstRenderedFrame = false
     private var lastDragLocation: CGPoint?
     private var yaw: CGFloat = 0
     private var pitch: CGFloat = 0
@@ -446,16 +736,24 @@ final class InteractiveSCNView_macOS: SCNView {
     private var lastFrameTime = Date()
     private var currentResetID: Int?
     private var currentStarSystem: StarSystem?
+    private var currentSimulationMode: SimulationMode = .regular
     private var forwardLockTargetName: String?
     private var lockedCameraOffset: SCNVector3?
     private var currentTimeAcceleration: CGFloat = 1
+    private var isSimulationTimePaused = false
     private var lastCameraSpeedPosition: SCNVector3?
     private var loadedMoonParentNames: Set<String> = ["Earth"]
     private var moonParentsBeingPreloaded = Set<String>()
     private var pendingMoonLoads: [(parentName: String, moonName: String)] = []
     private var currentSimulationElapsedSeconds: TimeInterval = 0
-    private var latestCameraSpeed: CGFloat = 0
-    private var lastHUDUpdateTime = Date.distantPast
+    private var currentSimulationStartDate = Date()
+    // SwiftUI mirrors elapsed time for the HUD, but SceneKit is the clock
+    // owner. Only a changed epoch (reset) may write time back into the view.
+    private var lastSynchronizedSimulationStartDate: Date?
+    private var lastRendererTime: TimeInterval?
+    private var activeBeltSectorRoots: [String: SCNNode] = [:]
+    private var activeBeltDetailLevels: [String: Bool] = [:]
+    private var lastBeltStreamingUpdate = Date.distantPast
 
     // MARK: Camera Speed Tuning
     // The camera no longer uses one fixed speed. Instead, speed is calculated
@@ -482,7 +780,28 @@ final class InteractiveSCNView_macOS: SCNView {
     private enum DistanceMarkerTuning {
         static let planetMarkerScalePerDistance: CGFloat = 0.0052
         static let moonMarkerScalePerDistance: CGFloat = 0.0016
-        static let hudUpdatesPerSecond: TimeInterval = 10
+        // Applies only to streamed, close-range asteroid markers. This is four
+        // times the original radius and one-third larger than the previous
+        // pass, keeping them easy to pick out without becoming planet-like.
+        static let asteroidMarkerScreenRadiusPerDistance: CGFloat = 0.0028
+        static let innerPlanetLabelFadeStartDistance: CGFloat = 50
+        static let innerPlanetLabelMaximumDistance: CGFloat = 60
+        static let outerPlanetLabelFadeStartDistance: CGFloat = 170
+        static let outerPlanetLabelMaximumDistance: CGFloat = 200
+        static let innerPlanetNames: Set<String> = ["Mercury", "Venus", "Earth", "Mars"]
+        static let outerPlanetNames: Set<String> = ["Jupiter", "Saturn", "Uranus", "Neptune"]
+        // Fixed clearance beyond the visible surface. Tag geometry scales for
+        // readability, but its attachment point must remain close to the body.
+        static let labelSurfaceClearanceFraction: CGFloat = 0.08
+    }
+
+    // MARK: Asteroid Belt Streaming Tuning
+    // Belt sectors are evaluated less often than camera movement because they
+    // span large regions. Loading at most one missing sector per update spreads
+    // node construction across time and prevents a new belt from hitching.
+    private enum AsteroidStreamingTuning {
+        static let updateInterval: TimeInterval = 0.20
+        static let neighboringSectorCount = 1
     }
 
     // MARK: Focus + Lifecycle
@@ -510,10 +829,18 @@ final class InteractiveSCNView_macOS: SCNView {
     // Rebuilding the SceneKit scene is the cleanest reset because it restores
     // the camera position, clears held-key state, recenters the moving skybox,
     // and restarts every planet/orbit SCNAction from the beginning.
-    func resetSimulationIfNeeded(resetID: Int, starSystem: StarSystem, elapsedSeconds: TimeInterval) {
-        guard currentResetID != resetID || currentStarSystem != starSystem else { return }
+    func resetSimulationIfNeeded(
+        resetID: Int,
+        starSystem: StarSystem,
+        simulationMode: SimulationMode
+    ) {
+        guard currentResetID != resetID ||
+                currentStarSystem != starSystem ||
+                currentSimulationMode != simulationMode
+        else { return }
         currentResetID = resetID
         currentStarSystem = starSystem
+        currentSimulationMode = simulationMode
 
         pressedKeys.removeAll()
         forwardLockTargetName = nil
@@ -522,28 +849,83 @@ final class InteractiveSCNView_macOS: SCNView {
         loadedMoonParentNames = ["Earth"]
         moonParentsBeingPreloaded.removeAll()
         pendingMoonLoads.removeAll()
+        activeBeltSectorRoots.removeAll()
+        activeBeltDetailLevels.removeAll()
+        lastBeltStreamingUpdate = .distantPast
         lastDragLocation = nil
         yaw = 0
         pitch = 0
         lastFrameTime = Date()
-        lastHUDUpdateTime = .distantPast
-        currentSimulationElapsedSeconds = elapsedSeconds
+        lastRendererTime = nil
+        lastSynchronizedSimulationStartDate = nil
 
-        let scene = StarfieldSceneFactory.makeScene(for: starSystem)
+        let scene = StarfieldSceneFactory.makeScene(for: starSystem, simulationMode: simulationMode)
         self.scene = scene
         backgroundColor = .black
         allowsCameraControl = false
         isPlaying = true
-        antialiasingMode = .multisampling2X
+        antialiasingMode = .multisampling4X
+        delegate = self
+        isWaitingForFirstRenderedFrame = true
 
         let cameraNode = StarfieldSceneFactory.makeCameraNode()
         scene.rootNode.addChildNode(cameraNode)
-        nodeRegistry.rebuild(from: scene)
         pointOfView = cameraNode
         navigationCamera = cameraNode
-        StarfieldSceneFactory.moveSkySphere(using: nodeRegistry, to: cameraNode.position)
-        StarfieldSceneFactory.applySimulationTime(currentSimulationElapsedSeconds, using: nodeRegistry)
+        StarfieldSceneFactory.moveSkySphere(in: scene, to: cameraNode.position)
+        if simulationMode == .regular {
+            SolarSystemEphemerisStore.shared.refreshIfNeeded()
+        }
         applyTimeAcceleration(currentTimeAcceleration)
+    }
+
+    func renderer(_ renderer: any SCNSceneRenderer, didRenderScene scene: SCNScene, atTime time: TimeInterval) {
+        guard isWaitingForFirstRenderedFrame else { return }
+        isWaitingForFirstRenderedFrame = false
+        DispatchQueue.main.async { [weak self] in
+            self?.sceneReadyHandler?()
+        }
+    }
+
+    func renderer(_ renderer: any SCNSceneRenderer, updateAtTime time: TimeInterval) {
+        guard let previousRendererTime = lastRendererTime else {
+            lastRendererTime = time
+            return
+        }
+
+        let rawDeltaTime = max(time - previousRendererTime, 0)
+        lastRendererTime = time
+        if !isSimulationTimePaused {
+            currentSimulationElapsedSeconds += rawDeltaTime * Double(currentTimeAcceleration)
+        }
+        if let replayStore = currentSimulationMode.replayStore {
+            let maximumElapsed = replayStore.missionStopDate
+                .timeIntervalSince(currentSimulationStartDate)
+            currentSimulationElapsedSeconds = min(
+                max(currentSimulationElapsedSeconds, 0),
+                maximumElapsed
+            )
+        }
+        StarfieldSceneFactory.applySimulationTime(
+            currentSimulationElapsedSeconds,
+            simulationDate: currentSimulationDate,
+            simulationMode: currentSimulationMode,
+            to: scene
+        )
+        if let camera = navigationCamera {
+            // Anything whose visual result depends on a moving body must use
+            // the same frame timestamp as that body. Running these on the
+            // independent movement timer made locks and labels chase alternate
+            // old/new positions at extreme time acceleration.
+            updateLockedCameraPosition()
+            rebaseSolarSystemAroundCameraIfNeeded()
+            updateLockedCameraAim()
+            updateDistanceMarkers(cameraPosition: camera.position)
+            updateSatelliteOrbitVisibility(
+                cameraPosition: camera.presentation.worldPosition
+            )
+        }
+        simulationTickHandler?(currentSimulationElapsedSeconds)
     }
 
     func applyTimeAcceleration(_ factor: CGFloat) {
@@ -551,11 +933,32 @@ final class InteractiveSCNView_macOS: SCNView {
         StarfieldSceneFactory.applyTimeAcceleration(currentTimeAcceleration, to: scene)
     }
 
+    func setTimePaused(_ isPaused: Bool) {
+        isSimulationTimePaused = isPaused
+    }
+
+    func applySimulationTime(_ elapsedSeconds: TimeInterval, simulationStartDate: Date) {
+        guard lastSynchronizedSimulationStartDate != simulationStartDate else { return }
+        lastSynchronizedSimulationStartDate = simulationStartDate
+        currentSimulationElapsedSeconds = elapsedSeconds
+        currentSimulationStartDate = simulationStartDate
+        StarfieldSceneFactory.applySimulationTime(
+            elapsedSeconds,
+            simulationDate: currentSimulationDate,
+            simulationMode: currentSimulationMode,
+            to: scene
+        )
+    }
+
+    private var currentSimulationDate: Date {
+        currentSimulationStartDate.addingTimeInterval(currentSimulationElapsedSeconds)
+    }
+
     func setLockedObjectName(_ objectName: String?) {
         guard forwardLockTargetName != objectName else { return }
 
         if let previousName = forwardLockTargetName,
-           let markerNode = nodeRegistry.node(named: "\(previousName) Distance Marker") {
+           let markerNode = scene?.rootNode.childNode(withName: "\(previousName) Distance Marker", recursively: true) {
             updateMarkerColor(markerNode, locked: false)
         }
 
@@ -588,6 +991,47 @@ final class InteractiveSCNView_macOS: SCNView {
         )
         let sensitivity: CGFloat = 0.006
 
+        if let targetName = forwardLockTargetName,
+           let offset = lockedCameraOffset,
+           let target = lockedTarget(named: targetName, from: cam.presentation.position) {
+            // A locked camera must continue looking at its target, so changing
+            // only its Euler angles is immediately undone by the render loop.
+            // Orbit the saved target-relative offset instead. This preserves
+            // the lock and standoff while making mouse dragging useful.
+            let radius = sqrt(
+                offset.x * offset.x +
+                    offset.y * offset.y +
+                    offset.z * offset.z
+            )
+            guard radius > 0 else { return }
+
+            var azimuth = atan2(offset.x, offset.z)
+            var elevation = asin(min(max(offset.y / radius, -1), 1))
+            azimuth -= delta.x * sensitivity
+            elevation += delta.y * sensitivity
+            elevation = min(
+                max(elevation, -.pi / 2 + 0.02),
+                .pi / 2 - 0.02
+            )
+
+            let horizontalRadius = cos(elevation) * radius
+            let proposedPosition = SCNVector3(
+                target.position.x + sin(azimuth) * horizontalRadius,
+                target.position.y + sin(elevation) * radius,
+                target.position.z + cos(azimuth) * horizontalRadius
+            )
+            let constrainedPosition = constrainedCameraPosition(proposedPosition)
+            lockedCameraOffset = SCNVector3(
+                constrainedPosition.x - target.position.x,
+                constrainedPosition.y - target.position.y,
+                constrainedPosition.z - target.position.z
+            )
+            cam.position = constrainedPosition
+            updateLockedCameraAim()
+            StarfieldSceneFactory.moveSkySphere(in: scene, to: cam.position)
+            return
+        }
+
         yaw -= delta.x * sensitivity
         pitch += delta.y * sensitivity
         pitch = min(max(pitch, -.pi / 2 + 0.02), .pi / 2 - 0.02)
@@ -603,6 +1047,43 @@ final class InteractiveSCNView_macOS: SCNView {
     // movement method, but this is useful for quick adjustments while looking.
     override func scrollWheel(with event: NSEvent) {
         guard let cam = navigationCamera else { return }
+
+        if let targetName = forwardLockTargetName,
+           let target = lockedTarget(named: targetName, from: cam.presentation.position) {
+            // Locked zoom changes the target-relative standoff directly. The
+            // previous nearest-surface speed becomes extremely small for the
+            // tiny Voyager placeholder, making scroll movement imperceptible.
+            let offset = SCNVector3(
+                cam.position.x - target.position.x,
+                cam.position.y - target.position.y,
+                cam.position.z - target.position.z
+            )
+            let currentDistance = max(
+                sqrt(offset.x * offset.x + offset.y * offset.y + offset.z * offset.z),
+                target.radius * 2.2
+            )
+            let zoomFactor: CGFloat = event.scrollingDeltaY > 0 ? 0.84 : 1.19
+            let minimumDistance = max(target.radius * 2.2, 0.0000066)
+            let nextDistance = min(max(currentDistance * zoomFactor, minimumDistance), 500)
+            let offsetDirection = normalized(offset)
+            let safeDirection = isZero(offsetDirection)
+                ? SCNVector3(0, 0, 1)
+                : offsetDirection
+
+            lockedCameraOffset = SCNVector3(
+                safeDirection.x * nextDistance,
+                safeDirection.y * nextDistance,
+                safeDirection.z * nextDistance
+            )
+            updateLockedCameraPosition()
+            updateLockedCameraAim()
+            publishCameraSpeed(
+                abs(nextDistance - currentDistance) /
+                    CGFloat(CameraSpeedTuning.scrollNudgeSeconds)
+            )
+            return
+        }
+
         let direction: CGFloat = event.scrollingDeltaY > 0 ? -1 : 1
         let movementVector = SCNVector3(0, 0, direction)
         let worldDirection = worldDirection(for: movementVector)
@@ -668,22 +1149,16 @@ final class InteractiveSCNView_macOS: SCNView {
         let now = Date()
         let deltaTime = now.timeIntervalSince(lastFrameTime)
         lastFrameTime = now
-        currentSimulationElapsedSeconds += deltaTime * Double(currentTimeAcceleration)
-        StarfieldSceneFactory.applySimulationTime(currentSimulationElapsedSeconds, using: nodeRegistry)
         let previousCameraPosition = lastCameraSpeedPosition
 
         if let cam = navigationCamera {
-            updateLockedCameraPosition()
-            updateLoadedSatelliteSystems(cameraPosition: cam.presentation.position)
+            updateLoadedSatelliteSystems(cameraPosition: cam.position)
             processNextPendingMoonLoad()
-            updateDistanceMarkers(cameraPosition: cam.presentation.position)
-            updateSatelliteOrbitVisibility(cameraPosition: cam.presentation.position)
-            updateLockedCameraAim()
+            updateAsteroidBeltStreamingIfNeeded(cameraPosition: cam.position, at: now)
         }
 
         guard !pressedKeys.isEmpty else {
             publishActualCameraSpeed(from: previousCameraPosition, over: deltaTime)
-            publishHUDIfNeeded(at: now)
             return
         }
 
@@ -700,7 +1175,7 @@ final class InteractiveSCNView_macOS: SCNView {
 
         direction = SCNVector3(direction.x / length, direction.y / length, direction.z / length)
         guard let cam = navigationCamera else { return }
-        let cameraPosition = cam.presentation.position
+        let cameraPosition = cam.position
         let shifted = NSEvent.modifierFlags.contains(.shift)
 
         let worldDirection = worldDirection(for: direction)
@@ -708,11 +1183,21 @@ final class InteractiveSCNView_macOS: SCNView {
             near: cameraPosition,
             shifted: shifted
         )
-        move(inWorldDirection: worldDirection, distance: speed * deltaTime)
-        refreshLockedCameraOffset()
+        // Report commanded travel speed rather than deriving it from absolute
+        // camera coordinates. Floating-origin rebases intentionally reset the
+        // camera to zero and otherwise make position-difference speed collapse
+        // or spike far from the Sun.
+        publishCameraSpeed(speed)
+        if forwardLockTargetName != nil {
+            moveLockedCamera(
+                inWorldDirection: worldDirection,
+                distance: speed * deltaTime
+            )
+        } else {
+            move(inWorldDirection: worldDirection, distance: speed * deltaTime)
+        }
         updateLockedCameraAim()
-        publishActualCameraSpeed(from: previousCameraPosition, over: deltaTime)
-        publishHUDIfNeeded(at: now)
+        lastCameraSpeedPosition = cam.position
     }
 
     private var isOnlyMovingForward: Bool {
@@ -740,21 +1225,28 @@ final class InteractiveSCNView_macOS: SCNView {
     }
 
     private func publishCameraSpeed(_ speed: CGFloat) {
-        latestCameraSpeed = speed
-    }
-
-    private func publishHUDIfNeeded(at now: Date) {
-        let updateInterval = 1 / DistanceMarkerTuning.hudUpdatesPerSecond
-        guard now.timeIntervalSince(lastHUDUpdateTime) >= updateInterval else { return }
-        lastHUDUpdateTime = now
-        speedUpdateHandler?(latestCameraSpeed)
-        simulationTimeUpdateHandler?(currentSimulationElapsedSeconds)
+        speedUpdateHandler?(speed)
     }
 
     private func publishActualCameraSpeed(from previousCameraPosition: SCNVector3?, over deltaTime: TimeInterval) {
         guard let cam = navigationCamera else { return }
         let currentCameraPosition = cam.presentation.position
         defer { lastCameraSpeedPosition = currentCameraPosition }
+
+        if pressedKeys.isEmpty, let targetName = forwardLockTargetName {
+            let replaySpeed = currentSimulationMode.replayStore?
+                .sceneSpeedAUPerSecond(
+                    for: targetName,
+                    date: currentSimulationDate
+                )
+            if let targetSpeed = replaySpeed ?? SolarSystemEphemerisStore.shared.sceneSpeedAUPerSecond(
+                for: targetName,
+                date: currentSimulationDate
+            ) {
+                publishCameraSpeed(targetSpeed)
+                return
+            }
+        }
 
         guard let previousCameraPosition, deltaTime > 0 else {
             publishCameraSpeed(0)
@@ -767,13 +1259,31 @@ final class InteractiveSCNView_macOS: SCNView {
     private func distanceToNearestSolarSystemSurface(from cameraPosition: SCNVector3) -> CGFloat {
         // Speed is based only on the nearest object's current rendered surface
         // distance. It does not depend on movement direction or lock state.
+        guard let scene else { return StarfieldSceneFactory.skyboxRadius }
+
         var nearestDistance = CGFloat.greatestFiniteMagnitude
-        for object in StarfieldSceneFactory.navigationObjects(using: nodeRegistry) {
-            guard let node = nodeRegistry.node(named: object.nodeName) else { continue }
-            let objectPosition = node.presentation.worldPosition
+        for object in StarfieldSceneFactory.navigationObjects(in: scene) {
+            guard let node = scene.rootNode.childNode(withName: object.nodeName, recursively: true) else { continue }
+            let objectPosition = node.worldPosition
             let centerDistance = distanceBetween(cameraPosition, objectPosition)
             let surfaceDistance = centerDistance - object.radius
             nearestDistance = min(nearestDistance, surfaceDistance)
+        }
+
+        // Streamed asteroids are temporary, unnamed objects, but while their
+        // detailed sectors are active they affect movement precision exactly
+        // like planets and moons. Direct sector references avoid scene searches.
+        for sectorRoot in activeBeltSectorRoots.values {
+            for reference in StarfieldSceneFactory.detailedAsteroidReferences(in: sectorRoot) {
+                let centerDistance = distanceBetween(
+                    cameraPosition,
+                    reference.body.worldPosition
+                )
+                nearestDistance = min(
+                    nearestDistance,
+                    centerDistance - reference.radius
+                )
+            }
         }
 
         return nearestDistance == CGFloat.greatestFiniteMagnitude
@@ -796,19 +1306,90 @@ final class InteractiveSCNView_macOS: SCNView {
         // until their orbit rings are useful, their names appear at the same
         // time as those rings instead of requiring an extremely close approach
         // to each tiny moon body.
-        for object in StarfieldSceneFactory.navigationObjects(using: nodeRegistry) {
+        guard let scene, let camera = navigationCamera else { return }
+        let cameraTransform = camera.presentation.worldTransform
+        let renderedCameraPosition = camera.presentation.worldPosition
+        let screenUp = normalized(SCNVector3(
+            cameraTransform.m21,
+            cameraTransform.m22,
+            cameraTransform.m23
+        ))
+        let heliocentricCameraDistance: CGFloat? = scene.rootNode
+            .childNode(withName: "Centered Solar System Model", recursively: true)
+            .map { solarSystem in
+                let position = solarSystem.presentation.convertPosition(
+                    renderedCameraPosition,
+                    from: nil
+                )
+                return sqrt(
+                    position.x * position.x +
+                        position.y * position.y +
+                        position.z * position.z
+                )
+            }
+
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = 0
+        SCNTransaction.disableActions = true
+
+        for object in StarfieldSceneFactory.navigationObjects(in: scene) {
             guard
-                let bodyNode = nodeRegistry.node(named: object.nodeName),
-                let markerNode = nodeRegistry.node(named: object.markerNodeName)
+                let bodyNode = scene.rootNode.childNode(withName: object.nodeName, recursively: true),
+                let markerNode = scene.rootNode.childNode(withName: object.markerNodeName, recursively: true)
             else { continue }
 
+            // The label, camera, and marker parent all use the same rendered
+            // presentation tree. This keeps fast bodies centered while also
+            // avoiding the old presentation-to-model conversion mismatch that
+            // flickered at large distances and through nested moon parents.
             let bodyPosition = bodyNode.presentation.worldPosition
-            let distance = max(distanceBetween(cameraPosition, bodyPosition), 0.001)
+            let distance = max(distanceBetween(renderedCameraPosition, bodyPosition), 0.001)
             let surfaceDistance = max(distance - object.radius, 0)
             if let visibilityDistance = object.markerVisibilitySurfaceDistance {
                 markerNode.opacity = surfaceDistance <= visibilityDistance ? 1 : 0
             } else {
                 markerNode.opacity = 1
+            }
+            if object.isMoon,
+               let moon = StarfieldSceneFactory.satelliteMoons.first(where: {
+                   $0.name == object.nodeName
+               }),
+               let fadeProgress = satelliteAppearanceProgress(
+                   for: moon,
+                   cameraPosition: renderedCameraPosition
+               ) {
+                // updateDistanceMarkers is the sole writer of marker opacity
+                // during this frame. Previously it reset moon labels to fully
+                // visible immediately before the orbit fade tried to hide
+                // them, continually restarting SceneKit's implicit opacity
+                // transition and leaving names visible after their rings.
+                markerNode.opacity = min(markerNode.opacity, fadeProgress)
+            }
+            if !object.isMoon, let heliocentricCameraDistance {
+                let fadeRange: (start: CGFloat, end: CGFloat)?
+                if DistanceMarkerTuning.innerPlanetNames.contains(object.nodeName) {
+                    fadeRange = (
+                        DistanceMarkerTuning.innerPlanetLabelFadeStartDistance,
+                        DistanceMarkerTuning.innerPlanetLabelMaximumDistance
+                    )
+                } else if object.nodeName == "Sun" ||
+                            DistanceMarkerTuning.outerPlanetNames.contains(object.nodeName) {
+                    fadeRange = (
+                        DistanceMarkerTuning.outerPlanetLabelFadeStartDistance,
+                        DistanceMarkerTuning.outerPlanetLabelMaximumDistance
+                    )
+                } else {
+                    fadeRange = nil
+                }
+
+                if let fadeRange {
+                    let visibility = min(max(
+                        (fadeRange.end - heliocentricCameraDistance) /
+                            (fadeRange.end - fadeRange.start),
+                        0
+                    ), 1)
+                    markerNode.opacity = min(markerNode.opacity, visibility)
+                }
             }
             // The text geometry is authored as a fraction of the body's real
             // radius. Dividing by that radius here cancels the body's scale,
@@ -819,6 +1400,63 @@ final class InteractiveSCNView_macOS: SCNView {
                 : DistanceMarkerTuning.planetMarkerScalePerDistance
             let markerScale = distance * markerScalePerDistance / max(object.radius, 0.0000000001)
             markerNode.scale = SCNVector3(markerScale, markerScale, markerScale)
+
+            // Position the label in camera-up space rather than body-local Y.
+            // A body can be axially tilted or rotating, so a fixed child-node
+            // offset can swing behind the sphere and clip through it. Include
+            // the geometry's rendered radius (important for visually enlarged
+            // moons) plus a small fixed fraction of that rendered radius. The
+            // anchor distance deliberately does not grow with camera distance.
+            // Read only the sphere geometry. bodyNode.boundingSphere also
+            // contains the scaled label child, which creates a feedback loop:
+            // the growing label enlarges the bound and pushes itself away.
+            let geometryRadius = bodyNode.geometry.map {
+                CGFloat($0.boundingSphere.radius)
+            } ?? object.radius
+            let renderedRadius = max(object.radius, geometryRadius)
+            let labelClearance = renderedRadius *
+                DistanceMarkerTuning.labelSurfaceClearanceFraction
+            let markerWorldPosition = SCNVector3(
+                bodyPosition.x + screenUp.x * (renderedRadius + labelClearance),
+                bodyPosition.y + screenUp.y * (renderedRadius + labelClearance),
+                bodyPosition.z + screenUp.z * (renderedRadius + labelClearance)
+            )
+            markerNode.position = markerNode.parent?.presentation.convertPosition(
+                markerWorldPosition,
+                from: nil
+            ) ?? markerNode.position
+            updateMarkerColor(markerNode, locked: forwardLockTargetName == object.nodeName)
+        }
+
+        SCNTransaction.commit()
+
+        updateDetailedAsteroidMarkers(cameraPosition: cameraPosition)
+    }
+
+    private func updateDetailedAsteroidMarkers(cameraPosition: SCNVector3) {
+        // Asteroid markers are deliberately tiny, unlabeled white points. Their
+        // local authored radius is only a fraction of the asteroid radius, and
+        // this inverse-radius compensation keeps that point the same apparent
+        // size on screen regardless of viewing distance.
+        for sectorRoot in activeBeltSectorRoots.values {
+            for reference in StarfieldSceneFactory.detailedAsteroidReferences(in: sectorRoot) {
+                let distance = max(
+                    distanceBetween(cameraPosition, reference.body.worldPosition),
+                    0.0000001
+                )
+                let markerScale =
+                    distance * DistanceMarkerTuning.asteroidMarkerScreenRadiusPerDistance /
+                    max(
+                        reference.renderedRadius *
+                            StarfieldSceneFactory.asteroidMarkerRadiusFraction,
+                        0.000000000001
+                    )
+                reference.marker.scale = SCNVector3(
+                    markerScale,
+                    markerScale,
+                    markerScale
+                )
+            }
         }
     }
 
@@ -831,8 +1469,8 @@ final class InteractiveSCNView_macOS: SCNView {
         guard let scene else { return }
 
         for parentName in StarfieldSceneFactory.lazyMoonParentNames {
-            guard let parentNode = nodeRegistry.node(named: parentName) else { continue }
-            let distanceToParent = distanceBetween(cameraPosition, parentNode.presentation.worldPosition)
+            guard let parentNode = scene.rootNode.childNode(withName: parentName, recursively: true) else { continue }
+            let distanceToParent = distanceBetween(cameraPosition, parentNode.worldPosition)
 
             if distanceToParent <= StarfieldSceneFactory.satellitePreloadDistance {
                 enqueueMoonSystemIfNeeded(parentName)
@@ -840,7 +1478,6 @@ final class InteractiveSCNView_macOS: SCNView {
                       loadedMoonParentNames.contains(parentName) || moonParentsBeingPreloaded.contains(parentName) {
                 pendingMoonLoads.removeAll { $0.parentName == parentName }
                 StarfieldSceneFactory.removeMoons(for: parentName, from: parentNode)
-                nodeRegistry.rebuild(from: scene)
                 loadedMoonParentNames.remove(parentName)
                 moonParentsBeingPreloaded.remove(parentName)
             }
@@ -865,19 +1502,22 @@ final class InteractiveSCNView_macOS: SCNView {
         // causing a noticeable pause when the camera crosses a distance gate.
         guard
             !pendingMoonLoads.isEmpty,
-            scene != nil
+            let scene
         else { return }
 
         let pending = pendingMoonLoads.removeFirst()
         guard
             moonParentsBeingPreloaded.contains(pending.parentName),
-            let parentNode = nodeRegistry.node(named: pending.parentName)
+            let parentNode = scene.rootNode.childNode(withName: pending.parentName, recursively: true)
         else { return }
 
-        if let moonRoot = StarfieldSceneFactory.addMoon(named: pending.moonName, to: parentNode) {
-            nodeRegistry.register(subtree: moonRoot)
-        }
-        StarfieldSceneFactory.applySimulationTime(currentSimulationElapsedSeconds, using: nodeRegistry)
+        StarfieldSceneFactory.addMoon(named: pending.moonName, to: parentNode)
+        StarfieldSceneFactory.applySimulationTime(
+            currentSimulationElapsedSeconds,
+            simulationDate: currentSimulationDate,
+            simulationMode: currentSimulationMode,
+            to: scene
+        )
 
         if !pendingMoonLoads.contains(where: { $0.parentName == pending.parentName }) {
             moonParentsBeingPreloaded.remove(pending.parentName)
@@ -889,38 +1529,222 @@ final class InteractiveSCNView_macOS: SCNView {
         // Moon orbit guides are useful only when the user is near the planet
         // they belong to. Keeping them hidden at solar-system scale prevents
         // the outer planet systems from turning into dense unreadable rings.
-        // Lazy systems are already preloaded by this point, so their whole
-        // orbit-plane subtree can fade in smoothly without allocating assets.
-        for moon in StarfieldSceneFactory.satelliteMoons {
-            guard
-                let parentNode = nodeRegistry.node(named: moon.parentName),
-                let ringNode = nodeRegistry.node(named: moon.orbitRingName)
-            else { continue }
+        // The visible guides are Horizons-derived ephemeris trajectories, while
+        // legacy circular rings stay hidden.
+        guard let scene else { return }
 
-            let distanceToParent = distanceBetween(cameraPosition, parentNode.presentation.worldPosition)
-            if moon.parentName == "Earth" {
-                ringNode.opacity = distanceToParent <= StarfieldSceneFactory.satelliteOrbitVisibilityDistance ? 1 : 0
+        for moon in StarfieldSceneFactory.satelliteMoons {
+            scene.rootNode
+                .childNode(withName: moon.orbitRingName, recursively: true)?
+                .opacity = 0
+
+            guard let fadeProgress = satelliteAppearanceProgress(
+                for: moon,
+                cameraPosition: cameraPosition
+            ) else { continue }
+            scene.rootNode
+                .childNode(withName: moon.ephemerisTrajectoryName, recursively: true)?
+                .opacity = fadeProgress
+            scene.rootNode
+                .childNode(withName: moon.name, recursively: true)?
+                .opacity = fadeProgress
+        }
+    }
+
+    private func satelliteAppearanceProgress(
+        for moon: StarfieldSceneFactory.PlanetMoon,
+        cameraPosition: SCNVector3
+    ) -> CGFloat? {
+        guard
+            let scene,
+            let parentNode = scene.rootNode.childNode(
+                withName: moon.parentName,
+                recursively: true
+            )
+        else { return nil }
+
+        let distanceToParent = distanceBetween(
+            cameraPosition,
+            parentNode.presentation.worldPosition
+        )
+        return min(
+            max(
+                (StarfieldSceneFactory.satelliteOrbitVisibilityDistance - distanceToParent) /
+                    StarfieldSceneFactory.satelliteAppearanceFadeDistance,
+                0
+            ),
+            1
+        )
+    }
+
+    // MARK: Asteroid and Kuiper Belt Streaming
+    // The distant belts are permanent single-draw point clouds. This method
+    // handles only the nearby detail layer: deterministic angular sectors are
+    // generated as the camera approaches and discarded after it leaves.
+    private func updateAsteroidBeltStreamingIfNeeded(cameraPosition: SCNVector3, at now: Date) {
+        guard
+            now.timeIntervalSince(lastBeltStreamingUpdate) >= AsteroidStreamingTuning.updateInterval,
+            currentStarSystem == .solarSystem,
+            let scene
+        else { return }
+        lastBeltStreamingUpdate = now
+
+        guard let solarSystem = scene.rootNode.childNode(
+            withName: "Centered Solar System Model",
+            recursively: true
+        ) else { return }
+        // Streaming sectors are selected in heliocentric coordinates even
+        // though the rendered scene may have been rebased around the camera.
+        let heliocentricCameraPosition = solarSystem.convertPosition(
+            cameraPosition,
+            from: scene.rootNode
+        )
+
+        var desiredSectorKeys = Set<String>()
+        var firstMissingSector: (definition: StarfieldSceneFactory.BeltDefinition, index: Int, key: String)?
+        var detailedBeltIDs = Set<String>()
+
+        for definition in StarfieldSceneFactory.beltDefinitions {
+            let radialDistance = sqrt(
+                heliocentricCameraPosition.x * heliocentricCameraPosition.x +
+                    heliocentricCameraPosition.z * heliocentricCameraPosition.z
+            )
+            let radialDistanceToBand: CGFloat
+            if radialDistance < definition.innerRadius {
+                radialDistanceToBand = definition.innerRadius - radialDistance
+            } else if radialDistance > definition.outerRadius {
+                radialDistanceToBand = radialDistance - definition.outerRadius
+            } else {
+                radialDistanceToBand = 0
+            }
+            let verticalDistanceToBand = max(abs(heliocentricCameraPosition.y) - definition.verticalHalfThickness, 0)
+            let distanceToBelt = sqrt(
+                radialDistanceToBand * radialDistanceToBand +
+                    verticalDistanceToBand * verticalDistanceToBand
+            )
+
+            guard distanceToBelt <= definition.detailLoadDistance else {
+                activeBeltDetailLevels.removeValue(forKey: definition.id)
                 continue
             }
+            detailedBeltIDs.insert(definition.id)
 
-            let fadeProgress = min(
-                max(
-                    (StarfieldSceneFactory.satelliteOrbitVisibilityDistance - distanceToParent) /
-                        StarfieldSceneFactory.satelliteAppearanceFadeDistance,
-                    0
-                ),
-                1
+            let rawAngle = atan2(heliocentricCameraPosition.z, heliocentricCameraPosition.x)
+            let sourceAngle = rawAngle + StarfieldSceneFactory.beltRotationAngle(
+                for: definition,
+                elapsedSeconds: currentSimulationElapsedSeconds
             )
-            let orbitPlaneNode = nodeRegistry.node(named: "\(moon.name) Tilted Orbit Plane")
-            orbitPlaneNode?.opacity = fadeProgress
-            ringNode.opacity = 1
+            let fullTurn = CGFloat.pi * 2
+            let angleRemainder = sourceAngle.truncatingRemainder(dividingBy: fullTurn)
+            let normalizedAngle = angleRemainder < 0 ? angleRemainder + fullTurn : angleRemainder
+            let centerSector = Int(
+                floor(normalizedAngle / (.pi * 2) * CGFloat(definition.sectorCount))
+            ) % definition.sectorCount
+            // Separate enter/exit thresholds prevent tiny distance changes
+            // from swapping asteroid meshes back and forth near the LOD edge.
+            let wasHighDetail = activeBeltDetailLevels[definition.id] ?? false
+            let highDetail = wasHighDetail
+                ? distanceToBelt <= definition.highDetailDistance * 1.20
+                : distanceToBelt <= definition.highDetailDistance * 0.85
+
+            if activeBeltDetailLevels[definition.id] != highDetail {
+                activeBeltDetailLevels[definition.id] = highDetail
+                for (key, root) in activeBeltSectorRoots where key.hasPrefix("\(definition.id)-") {
+                    StarfieldSceneFactory.setDetailedAsteroidGeometry(
+                        in: root,
+                        highDetail: highDetail
+                    )
+                }
+            }
+
+            for offset in -AsteroidStreamingTuning.neighboringSectorCount...AsteroidStreamingTuning.neighboringSectorCount {
+                let sectorIndex = (
+                    centerSector + offset + definition.sectorCount
+                ) % definition.sectorCount
+                let key = "\(definition.id)-\(sectorIndex)"
+                desiredSectorKeys.insert(key)
+                if activeBeltSectorRoots[key] == nil, firstMissingSector == nil {
+                    firstMissingSector = (definition, sectorIndex, key)
+                }
+            }
         }
+
+        let obsoleteSectorKeys = activeBeltSectorRoots.keys.filter {
+            !desiredSectorKeys.contains($0)
+        }
+        for key in obsoleteSectorKeys {
+            activeBeltSectorRoots[key]?.removeFromParentNode()
+            activeBeltSectorRoots.removeValue(forKey: key)
+        }
+
+        // Only one sector is constructed per streaming update. Each sector is
+        // regenerated from its stable seed, so no asteroid records are stored.
+        if let missing = firstMissingSector {
+            let highDetail = activeBeltDetailLevels[missing.definition.id] ?? false
+            let root = StarfieldSceneFactory.makeDetailedAsteroidSector(
+                for: missing.definition,
+                sectorIndex: missing.index,
+                highDetail: highDetail
+            )
+            solarSystem
+                .childNode(
+                    withName: "\(missing.definition.id) Rotation Root",
+                    recursively: false
+                )?
+                .addChildNode(root)
+            activeBeltSectorRoots[missing.key] = root
+        }
+
+        // Once detailed objects begin rendering, remove the point-cloud version
+        // of that belt so the two representations never visually overlap.
+        for definition in StarfieldSceneFactory.beltDefinitions {
+            let hasLoadedDetailedSector = activeBeltSectorRoots.keys.contains {
+                $0.hasPrefix("\(definition.id)-")
+            }
+            StarfieldSceneFactory.setDistantBeltVisible(
+                !detailedBeltIDs.contains(definition.id) || !hasLoadedDetailedSector,
+                definition: definition,
+                in: scene
+            )
+        }
+    }
+
+    private func rebaseSolarSystemAroundCameraIfNeeded() {
+        guard
+            currentStarSystem == .solarSystem,
+            let scene,
+            let camera = navigationCamera,
+            let solarSystem = scene.rootNode.childNode(
+                withName: "Centered Solar System Model",
+                recursively: true
+            )
+        else { return }
+
+        let cameraPosition = camera.position
+        let distanceFromRenderOrigin = sqrt(
+            cameraPosition.x * cameraPosition.x +
+                cameraPosition.y * cameraPosition.y +
+                cameraPosition.z * cameraPosition.z
+        )
+        guard distanceFromRenderOrigin > 0.25 else { return }
+
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = 0
+        SCNTransaction.disableActions = true
+        solarSystem.position = SCNVector3(
+            solarSystem.position.x - cameraPosition.x,
+            solarSystem.position.y - cameraPosition.y,
+            solarSystem.position.z - cameraPosition.z
+        )
+        camera.position = SCNVector3Zero
+        StarfieldSceneFactory.moveSkySphere(in: scene, to: SCNVector3Zero)
+        SCNTransaction.commit()
     }
 
     private func lockCamera(to targetName: String) {
         // Locking now comes only from the SwiftUI side menu. When a body is
         // selected, the camera moves close enough to see it, stores that local
-        // offset, and then follows the body's animated presentation position
+        // offset, and then follows the body's current simulation position
         // until the menu toggle is turned off.
         guard
             let cam = navigationCamera,
@@ -949,11 +1773,11 @@ final class InteractiveSCNView_macOS: SCNView {
             cam.position.y - target.position.y,
             cam.position.z - target.position.z
         )
-        if let markerNode = nodeRegistry.node(named: "\(targetName) Distance Marker") {
+        if let markerNode = scene?.rootNode.childNode(withName: "\(targetName) Distance Marker", recursively: true) {
             updateMarkerColor(markerNode, locked: true)
         }
         orientCamera(toward: target.position)
-        StarfieldSceneFactory.moveSkySphere(using: nodeRegistry, to: cam.position)
+        StarfieldSceneFactory.moveSkySphere(in: scene, to: cam.position)
     }
 
     private func updateLockedCameraPosition() {
@@ -969,7 +1793,7 @@ final class InteractiveSCNView_macOS: SCNView {
             target.position.y + offset.y,
             target.position.z + offset.z
         )
-        StarfieldSceneFactory.moveSkySphere(using: nodeRegistry, to: cam.position)
+        StarfieldSceneFactory.moveSkySphere(in: scene, to: cam.position)
     }
 
     private func refreshLockedCameraOffset() {
@@ -998,8 +1822,9 @@ final class InteractiveSCNView_macOS: SCNView {
 
     private func lockedTarget(named targetName: String, from cameraPosition: SCNVector3) -> (position: SCNVector3, radius: CGFloat, surfaceDistance: CGFloat, direction: SCNVector3)? {
         guard
-            let object = StarfieldSceneFactory.navigationObjects(using: nodeRegistry).first(where: { $0.nodeName == targetName }),
-            let node = nodeRegistry.node(named: object.nodeName)
+            let scene,
+            let object = StarfieldSceneFactory.navigationObjects(in: scene).first(where: { $0.nodeName == targetName }),
+            let node = scene.rootNode.childNode(withName: object.nodeName, recursively: true)
         else { return nil }
 
         let objectPosition = node.presentation.worldPosition
@@ -1035,8 +1860,11 @@ final class InteractiveSCNView_macOS: SCNView {
         let color = locked
             ? StarfieldSceneFactory.markerLockedColor
             : StarfieldSceneFactory.markerUnlockedColor
-        markerNode.geometry?.materials.forEach { material in
-            material.multiply.contents = color
+        markerNode.enumerateChildNodes { node, _ in
+            node.geometry?.materials.forEach { material in
+                material.diffuse.contents = color
+                material.emission.contents = color
+            }
         }
     }
 
@@ -1060,15 +1888,78 @@ final class InteractiveSCNView_macOS: SCNView {
 
     private func move(inWorldDirection direction: SCNVector3, distance: CGFloat) {
         guard let cam = navigationCamera else { return }
-        cam.position = SCNVector3(
+        let proposedPosition = SCNVector3(
             cam.position.x + direction.x * distance,
             cam.position.y + direction.y * distance,
             cam.position.z + direction.z * distance
         )
+        cam.position = constrainedCameraPosition(proposedPosition)
 
         // The sky sphere moves at the same rate as the camera, so the viewer
         // can fly forever without reaching or clipping through the skybox edge.
-        StarfieldSceneFactory.moveSkySphere(using: nodeRegistry, to: cam.position)
+        StarfieldSceneFactory.moveSkySphere(in: scene, to: cam.position)
+    }
+
+    private func moveLockedCamera(inWorldDirection direction: SCNVector3, distance: CGFloat) {
+        guard
+            let targetName = forwardLockTargetName,
+            let offset = lockedCameraOffset,
+            let cam = navigationCamera,
+            let target = lockedTarget(named: targetName, from: cam.presentation.position)
+        else { return }
+
+        // Update the persistent target-relative offset directly. Moving the
+        // node first and deriving the offset afterward allowed the renderer's
+        // follow pass to restore the previous offset between those operations.
+        let proposedPosition = SCNVector3(
+            target.position.x + offset.x + direction.x * distance,
+            target.position.y + offset.y + direction.y * distance,
+            target.position.z + offset.z + direction.z * distance
+        )
+        let constrainedPosition = constrainedCameraPosition(proposedPosition)
+        lockedCameraOffset = SCNVector3(
+            constrainedPosition.x - target.position.x,
+            constrainedPosition.y - target.position.y,
+            constrainedPosition.z - target.position.z
+        )
+        cam.position = constrainedPosition
+        StarfieldSceneFactory.moveSkySphere(in: scene, to: cam.position)
+    }
+
+    private func constrainedCameraPosition(_ proposedPosition: SCNVector3) -> SCNVector3 {
+        var proposedPosition = proposedPosition
+        // The floating origin keeps camera.position near zero, so enforce the
+        // boundary after converting into true heliocentric coordinates.
+        if currentStarSystem == .solarSystem,
+           let scene,
+           let solarSystem = scene.rootNode.childNode(
+               withName: "Centered Solar System Model",
+               recursively: true
+           ) {
+            var heliocentricPosition = solarSystem.convertPosition(
+                proposedPosition,
+                from: scene.rootNode
+            )
+            let solarDistance = sqrt(
+                heliocentricPosition.x * heliocentricPosition.x +
+                    heliocentricPosition.y * heliocentricPosition.y +
+                    heliocentricPosition.z * heliocentricPosition.z
+            )
+            if solarDistance > StarfieldSceneFactory.maximumSolarDistance {
+                let scale = StarfieldSceneFactory.maximumSolarDistance / solarDistance
+                heliocentricPosition = SCNVector3(
+                    heliocentricPosition.x * scale,
+                    heliocentricPosition.y * scale,
+                    heliocentricPosition.z * scale
+                )
+                proposedPosition = scene.rootNode.convertPosition(
+                    heliocentricPosition,
+                    from: solarSystem
+                )
+            }
+        }
+
+        return proposedPosition
     }
 
     private func normalized(_ vector: SCNVector3) -> SCNVector3 {
@@ -1108,16 +1999,124 @@ enum StarfieldSceneFactory {
     static let skyboxRadius = starfieldSideLength / 2
     static let cameraSpawnPosition = SCNVector3(0, 0.02, 0.12)
     static let kilometersPerAstronomicalUnit: CGFloat = 149_597_870.7
+    static let maximumSolarDistance: CGFloat = 500
     static let satelliteOrbitVisibilityDistance: CGFloat = 0.5
     static let satelliteAppearanceFadeDistance: CGFloat = 0.08
     static let satellitePreloadDistance: CGFloat = 1.5
     static let satelliteUnloadDistance: CGFloat = 1.75
     static let moonOrbitSegmentCount = 128
     static let minimumRenderedMoonRadius: CGFloat = 0.000003
+    static let missionSpacecraftRenderedRadius: CGFloat = 0.000003
     private static let skySphereNodeName = "Spherical Star Skybox"
     private static let astronomicalUnitScale: CGFloat = 1
     private static let sunRadius: CGFloat = 0.00465047
-    private static let sunRotationDuration: TimeInterval = 45
+    // NASA's adopted photospheric rotation at roughly 16° solar latitude.
+    // The Sun rotates differentially (about 25 days at the equator and about
+    // 36 at the poles), so a rigid SceneKit sphere uses the 25.4-day standard.
+    private static let sunRotationDuration: TimeInterval = days(25.4)
+    static let asteroidMarkerRadiusFraction: CGFloat = 0.03
+
+    struct DetailedAsteroidReference {
+        // These references exist only for currently loaded sectors. They are
+        // reconstructed with the sector and are never saved as asteroid data.
+        let body: SCNNode
+        let marker: SCNNode
+        let renderedRadius: CGFloat
+        let radius: CGFloat
+    }
+
+    struct BeltDefinition {
+        // A belt stores only broad generation rules. Individual asteroid
+        // positions are recreated from seed + sector + index whenever needed.
+        let id: String
+        let innerRadius: CGFloat
+        let outerRadius: CGFloat
+        let verticalHalfThickness: CGFloat
+        let distantPointCount: Int
+        let sectorCount: Int
+        let detailedAsteroidsPerSector: Int
+        let detailLoadDistance: CGFloat
+        let highDetailDistance: CGFloat
+        let minimumRenderedRadius: CGFloat
+        let maximumRenderedRadius: CGFloat
+        let seed: UInt64
+        let color: (red: CGFloat, green: CGFloat, blue: CGFloat)
+
+        // The point cloud is a batched visual representation, so it rotates at
+        // the area-weighted mean Keplerian rate of its real radial span.
+        var representativeOrbitRadius: CGFloat {
+            let numerator = outerRadius * outerRadius * outerRadius -
+                innerRadius * innerRadius * innerRadius
+            let denominator = outerRadius * outerRadius - innerRadius * innerRadius
+            return (2.0 / 3.0) * numerator / denominator
+        }
+
+        var representativeOrbitPeriod: TimeInterval {
+            let earthSiderealYear = 365.256_898_3 * 86_400.0
+            return earthSiderealYear * pow(Double(representativeOrbitRadius), 1.5)
+        }
+    }
+
+    // The main belt lies broadly between Mars and Jupiter. The Kuiper belt is
+    // wider, thicker, and more diffuse beyond Neptune. Radii are in AU.
+    static let beltDefinitions: [BeltDefinition] = [
+        BeltDefinition(
+            id: "Main Asteroid Belt",
+            innerRadius: 2.1,
+            outerRadius: 3.3,
+            verticalHalfThickness: 0.12,
+            distantPointCount: 5_500,
+            sectorCount: 72,
+            detailedAsteroidsPerSector: 42,
+            detailLoadDistance: 0.18,
+            highDetailDistance: 0.035,
+            minimumRenderedRadius: 0.0000015,
+            maximumRenderedRadius: 0.000009,
+            seed: 0xA57E_2016,
+            color: (0.58, 0.54, 0.48)
+        ),
+        BeltDefinition(
+            id: "Kuiper Belt",
+            innerRadius: 30.5,
+            outerRadius: 50,
+            verticalHalfThickness: 2.2,
+            distantPointCount: 9_000,
+            sectorCount: 96,
+            detailedAsteroidsPerSector: 34,
+            detailLoadDistance: 1.8,
+            highDetailDistance: 0.12,
+            minimumRenderedRadius: 0.000002,
+            maximumRenderedRadius: 0.000014,
+            seed: 0x4B55_1E12,
+            color: (0.60, 0.64, 0.68)
+        )
+    ]
+
+    private struct DeterministicRandom {
+        // SplitMix64 gives fast, repeatable random values without retaining an
+        // object database. The same sector seed always recreates the same belt.
+        private var state: UInt64
+
+        init(seed: UInt64) {
+            state = seed
+        }
+
+        mutating func nextUInt64() -> UInt64 {
+            state &+= 0x9E3779B97F4A7C15
+            var value = state
+            value = (value ^ (value >> 30)) &* 0xBF58476D1CE4E5B9
+            value = (value ^ (value >> 27)) &* 0x94D049BB133111EB
+            return value ^ (value >> 31)
+        }
+
+        mutating func nextUnit() -> CGFloat {
+            CGFloat(Double(nextUInt64() >> 11) / Double(1 << 53))
+        }
+
+        mutating func next(in range: ClosedRange<CGFloat>) -> CGFloat {
+            range.lowerBound + nextUnit() * (range.upperBound - range.lowerBound)
+        }
+    }
 
     struct NavigationObject {
         // The camera speed system uses these bounds to measure how close the
@@ -1146,6 +2145,8 @@ enum StarfieldSceneFactory {
 
         var orbitSpinnerName: String { "\(name) Orbit Spinner" }
         var orbitRingName: String { "\(name) Orbit Ring" }
+        var ephemerisOrbitAnchorName: String { "\(name) Ephemeris Orbit Anchor" }
+        var ephemerisTrajectoryName: String { "\(name) Ephemeris Trajectory" }
     }
 
     static var coreNavigationObjects: [NavigationObject] {
@@ -1153,37 +2154,42 @@ enum StarfieldSceneFactory {
         // Planet positions are animated, so InteractiveSCNView_macOS resolves
         // these names against live presentation nodes every movement frame.
         [NavigationObject(nodeName: "Sun", radius: sunRadius, markerVisibilitySurfaceDistance: nil, isMoon: false)] +
-            Planet.modelPlanets.map { NavigationObject(nodeName: $0.name, radius: $0.visualRadius, markerVisibilitySurfaceDistance: nil, isMoon: false) } +
-            earthMoons.map {
-                NavigationObject(
-                    nodeName: $0.name,
-                    radius: $0.radius,
-                    markerVisibilitySurfaceDistance: nil,
-                    isMoon: true
-                )
-            }
+            Planet.modelPlanets.map { NavigationObject(nodeName: $0.name, radius: $0.visualRadius, markerVisibilitySurfaceDistance: nil, isMoon: false) }
     }
 
-    static func navigationObjects(using registry: SceneNodeRegistry) -> [NavigationObject] {
+    static func navigationObjects(in scene: SCNScene) -> [NavigationObject] {
         // Runtime navigation includes the always-present Sun, planets, and
         // Earth's Moon, plus any lazily loaded moon nodes that currently exist
         // near the camera. Unloaded moons are not searched or considered for
         // speed, which avoids paying for objects that are not in the scene.
-        if registry.node(named: "Sun") != nil {
-            return coreNavigationObjects + lazyMoons.compactMap { moon in
-                guard registry.node(named: moon.name) != nil else { return nil }
+        if scene.rootNode.childNode(withName: "Sun", recursively: true) != nil {
+            var objects = coreNavigationObjects + satelliteMoons.compactMap { moon in
+                guard scene.rootNode.childNode(withName: moon.name, recursively: true) != nil else { return nil }
                 return NavigationObject(
                     nodeName: moon.name,
                     radius: moon.radius,
-                    markerVisibilitySurfaceDistance: nil,
+                    markerVisibilitySurfaceDistance: satelliteOrbitVisibilityDistance,
                     isMoon: true
                 )
             }
+            if let spacecraftName = SimulationMode.allCases
+                .compactMap(\.spacecraftName)
+                .first(where: {
+                    scene.rootNode.childNode(withName: $0, recursively: true) != nil
+                }) {
+                objects.append(NavigationObject(
+                    nodeName: spacecraftName,
+                    radius: missionSpacecraftRenderedRadius,
+                    markerVisibilitySurfaceDistance: nil,
+                    isMoon: false
+                ))
+            }
+            return objects
         }
 
         guard let placeholderSystem = StarSystem.allCases.first(where: {
             $0 != .solarSystem &&
-                registry.node(named: $0.rawValue) != nil
+                scene.rootNode.childNode(withName: $0.rawValue, recursively: true) != nil
         }) else { return [] }
 
         return [
@@ -1196,31 +2202,27 @@ enum StarfieldSceneFactory {
         ]
     }
 
-    static func objectNames(for starSystem: StarSystem) -> [String] {
+    static func objectNames(
+        for starSystem: StarSystem,
+        simulationMode: SimulationMode = .regular
+    ) -> [String] {
         // SwiftUI uses this list to build the lock-on side menu. It stays
         // intentionally small so the UI remains usable after adding many
         // lazily loaded moons to the 3D scene.
-        starSystem == .solarSystem
-            ? coreNavigationObjects.map(\.nodeName)
-            : [starSystem.rawValue]
+        guard starSystem == .solarSystem else { return [starSystem.rawValue] }
+        let regularObjects = ["Sun"] + Planet.modelPlanets.map(\.name) + ["Moon"]
+        return simulationMode.spacecraftName.map { regularObjects + [$0] }
+            ?? regularObjects
     }
 
     static var lazyMoonParentNames: [String] {
-        Array(Set(lazyMoons.map(\.parentName))).sorted()
+        []
     }
 
     static func moonNames(for parentName: String) -> [String] {
         satelliteMoons
             .filter { $0.parentName == parentName }
             .map(\.name)
-    }
-
-    private static var earthMoons: [PlanetMoon] {
-        satelliteMoons.filter { $0.parentName == "Earth" }
-    }
-
-    private static var lazyMoons: [PlanetMoon] {
-        satelliteMoons.filter { $0.parentName != "Earth" }
     }
 
     static var markerUnlockedColor: Any {
@@ -1241,13 +2243,15 @@ enum StarfieldSceneFactory {
 
         // Jupiter
         PlanetMoon(parentName: "Jupiter", name: "Metis", radius: au(21.5), orbitRadius: au(128_000), orbitDuration: days(0.29478), rotationDuration: days(0.29478), orbitTilt: SCNVector3(degrees(0.06), degrees(4), degrees(1)), axialTilt: 0),
-        PlanetMoon(parentName: "Jupiter", name: "Adrastea", radius: au(8.2), orbitRadius: au(129_000), orbitDuration: days(0.29826), rotationDuration: days(0.29826), orbitTilt: SCNVector3(degrees(0.03), degrees(-4), degrees(2)), axialTilt: 0),
         PlanetMoon(parentName: "Jupiter", name: "Amalthea", radius: au(83.5), orbitRadius: au(181_400), orbitDuration: days(0.49818), rotationDuration: days(0.49818), orbitTilt: SCNVector3(degrees(0.37), degrees(3), degrees(-3)), axialTilt: 0),
         PlanetMoon(parentName: "Jupiter", name: "Thebe", radius: au(49.3), orbitRadius: au(221_900), orbitDuration: days(0.67454), rotationDuration: days(0.67454), orbitTilt: SCNVector3(degrees(1.08), degrees(-6), degrees(1)), axialTilt: 0),
         PlanetMoon(parentName: "Jupiter", name: "Io", radius: au(1_821.6), orbitRadius: au(421_700), orbitDuration: days(1.76914), rotationDuration: days(1.76914), orbitTilt: SCNVector3(degrees(0.04), degrees(2), degrees(-1)), axialTilt: 0),
         PlanetMoon(parentName: "Jupiter", name: "Europa", radius: au(1_560.8), orbitRadius: au(671_100), orbitDuration: days(3.55118), rotationDuration: days(3.55118), orbitTilt: SCNVector3(degrees(0.47), degrees(-3), degrees(2)), axialTilt: 0),
         PlanetMoon(parentName: "Jupiter", name: "Ganymede", radius: au(2_634.1), orbitRadius: au(1_070_400), orbitDuration: days(7.15455), rotationDuration: days(7.15455), orbitTilt: SCNVector3(degrees(0.20), degrees(5), degrees(-4)), axialTilt: 0),
         PlanetMoon(parentName: "Jupiter", name: "Callisto", radius: au(2_410.3), orbitRadius: au(1_882_700), orbitDuration: days(16.68902), rotationDuration: days(16.68902), orbitTilt: SCNVector3(degrees(0.28), degrees(-6), degrees(3)), axialTilt: 0),
+        PlanetMoon(parentName: "Jupiter", name: "Himalia", radius: au(85.0), orbitRadius: au(11_460_000), orbitDuration: days(250.56), rotationDuration: days(0.4), orbitTilt: SCNVector3(degrees(27.5), degrees(3), degrees(-6)), axialTilt: 0),
+        PlanetMoon(parentName: "Jupiter", name: "Elara", radius: au(43.0), orbitRadius: au(11_740_000), orbitDuration: days(259.64), rotationDuration: days(0.5), orbitTilt: SCNVector3(degrees(28.2), degrees(-5), degrees(4)), axialTilt: 0),
+        PlanetMoon(parentName: "Jupiter", name: "Pasiphae", radius: au(30.0), orbitRadius: au(23_624_000), orbitDuration: days(743.63), rotationDuration: days(0.4), orbitTilt: SCNVector3(degrees(151.4), degrees(7), degrees(-5)), axialTilt: 0),
 
         // Saturn
         PlanetMoon(parentName: "Saturn", name: "Mimas", radius: au(198.2), orbitRadius: au(185_539), orbitDuration: days(0.94242), rotationDuration: days(0.94242), orbitTilt: SCNVector3(degrees(1.57), degrees(4), degrees(-2)), axialTilt: 0),
@@ -1259,13 +2263,14 @@ enum StarfieldSceneFactory {
         PlanetMoon(parentName: "Saturn", name: "Hyperion", radius: au(135.0), orbitRadius: au(1_481_100), orbitDuration: days(21.27661), rotationDuration: days(13.0), orbitTilt: SCNVector3(degrees(0.43), degrees(6), degrees(-2)), axialTilt: degrees(5)),
         PlanetMoon(parentName: "Saturn", name: "Iapetus", radius: au(734.5), orbitRadius: au(3_560_820), orbitDuration: days(79.3215), rotationDuration: days(79.3215), orbitTilt: SCNVector3(degrees(15.47), degrees(-8), degrees(6)), axialTilt: 0),
         PlanetMoon(parentName: "Saturn", name: "Phoebe", radius: au(106.5), orbitRadius: au(12_947_780), orbitDuration: days(550.48), rotationDuration: days(0.386), orbitTilt: SCNVector3(degrees(175.3), degrees(9), degrees(-7)), axialTilt: degrees(152)),
+        PlanetMoon(parentName: "Saturn", name: "Janus", radius: au(89.5), orbitRadius: au(151_460), orbitDuration: days(0.69466), rotationDuration: days(0.69466), orbitTilt: SCNVector3(degrees(0.16), degrees(4), degrees(-2)), axialTilt: 0),
 
         // Uranus
-        PlanetMoon(parentName: "Uranus", name: "Miranda", radius: au(235.8), orbitRadius: au(129_900), orbitDuration: days(1.41348), rotationDuration: days(1.41348), orbitTilt: SCNVector3(degrees(4.34), degrees(5), degrees(-2)), axialTilt: 0),
-        PlanetMoon(parentName: "Uranus", name: "Ariel", radius: au(578.9), orbitRadius: au(190_900), orbitDuration: days(2.52038), rotationDuration: days(2.52038), orbitTilt: SCNVector3(degrees(0.04), degrees(-4), degrees(3)), axialTilt: 0),
-        PlanetMoon(parentName: "Uranus", name: "Umbriel", radius: au(584.7), orbitRadius: au(266_000), orbitDuration: days(4.14418), rotationDuration: days(4.14418), orbitTilt: SCNVector3(degrees(0.13), degrees(3), degrees(-5)), axialTilt: 0),
-        PlanetMoon(parentName: "Uranus", name: "Titania", radius: au(788.9), orbitRadius: au(436_300), orbitDuration: days(8.70587), rotationDuration: days(8.70587), orbitTilt: SCNVector3(degrees(0.08), degrees(-6), degrees(2)), axialTilt: 0),
-        PlanetMoon(parentName: "Uranus", name: "Oberon", radius: au(761.4), orbitRadius: au(583_500), orbitDuration: days(13.46323), rotationDuration: days(13.46323), orbitTilt: SCNVector3(degrees(0.07), degrees(6), degrees(-4)), axialTilt: 0),
+        PlanetMoon(parentName: "Uranus", name: "Miranda", radius: au(235.8), orbitRadius: au(129_900), orbitDuration: days(1.41348), rotationDuration: -days(1.41348), orbitTilt: SCNVector3(degrees(4.34), degrees(5), degrees(-2)), axialTilt: 0),
+        PlanetMoon(parentName: "Uranus", name: "Ariel", radius: au(578.9), orbitRadius: au(190_900), orbitDuration: days(2.52038), rotationDuration: -days(2.52038), orbitTilt: SCNVector3(degrees(0.04), degrees(-4), degrees(3)), axialTilt: 0),
+        PlanetMoon(parentName: "Uranus", name: "Umbriel", radius: au(584.7), orbitRadius: au(266_000), orbitDuration: days(4.14418), rotationDuration: -days(4.14418), orbitTilt: SCNVector3(degrees(0.13), degrees(3), degrees(-5)), axialTilt: 0),
+        PlanetMoon(parentName: "Uranus", name: "Titania", radius: au(788.9), orbitRadius: au(436_300), orbitDuration: days(8.70587), rotationDuration: -days(8.70587), orbitTilt: SCNVector3(degrees(0.08), degrees(-6), degrees(2)), axialTilt: 0),
+        PlanetMoon(parentName: "Uranus", name: "Oberon", radius: au(761.4), orbitRadius: au(583_500), orbitDuration: days(13.46323), rotationDuration: -days(13.46323), orbitTilt: SCNVector3(degrees(0.07), degrees(6), degrees(-4)), axialTilt: 0),
 
         // Neptune
         PlanetMoon(parentName: "Neptune", name: "Naiad", radius: au(33.0), orbitRadius: au(48_227), orbitDuration: days(0.29440), rotationDuration: days(0.29440), orbitTilt: SCNVector3(degrees(4.75), degrees(3), degrees(-2)), axialTilt: 0),
@@ -1275,7 +2280,7 @@ enum StarfieldSceneFactory {
         PlanetMoon(parentName: "Neptune", name: "Larissa", radius: au(97.0), orbitRadius: au(73_548), orbitDuration: days(0.55465), rotationDuration: days(0.55465), orbitTilt: SCNVector3(degrees(0.20), degrees(5), degrees(-4)), axialTilt: 0),
         PlanetMoon(parentName: "Neptune", name: "Hippocamp", radius: au(17.4), orbitRadius: au(105_283), orbitDuration: days(0.93620), rotationDuration: days(0.93620), orbitTilt: SCNVector3(degrees(0.06), degrees(-4), degrees(1)), axialTilt: 0),
         PlanetMoon(parentName: "Neptune", name: "Proteus", radius: au(210.0), orbitRadius: au(117_647), orbitDuration: days(1.12231), rotationDuration: days(1.12231), orbitTilt: SCNVector3(degrees(0.08), degrees(6), degrees(-3)), axialTilt: 0),
-        PlanetMoon(parentName: "Neptune", name: "Triton", radius: au(1_353.4), orbitRadius: au(354_759), orbitDuration: days(5.87685), rotationDuration: days(5.87685), orbitTilt: SCNVector3(degrees(156.9), degrees(-7), degrees(5)), axialTilt: degrees(157)),
+        PlanetMoon(parentName: "Neptune", name: "Triton", radius: au(1_353.4), orbitRadius: au(354_759), orbitDuration: days(5.87685), rotationDuration: -days(5.87685), orbitTilt: SCNVector3(degrees(156.9), degrees(-7), degrees(5)), axialTilt: degrees(157)),
         PlanetMoon(parentName: "Neptune", name: "Nereid", radius: au(170.0), orbitRadius: au(5_513_400), orbitDuration: days(360.13), rotationDuration: days(0.48), orbitTilt: SCNVector3(degrees(7.23), degrees(8), degrees(-6)), axialTilt: 0)
     ]
 
@@ -1299,35 +2304,240 @@ enum StarfieldSceneFactory {
         _ = min(max(factor, 1), 1_000_000_000)
     }
 
-    static func applySimulationTime(_ elapsedSeconds: TimeInterval, using registry: SceneNodeRegistry) {
-        if let sun = registry.node(named: "Sun") {
+    static func applySimulationTime(
+        _ elapsedSeconds: TimeInterval,
+        simulationDate: Date,
+        simulationMode: SimulationMode = .regular,
+        to scene: SCNScene?
+    ) {
+        guard let scene else { return }
+        // Mission replay is an additive layer over the complete Solar System.
+        // Keep the same calculated orbit guides and supporting ephemeris data
+        // available in every Solar System mode.
+        SolarSystemEphemerisStore.shared.refreshIfNeeded()
+        updateEphemerisOrbitRings(in: scene)
+        hideLegacySolarSystemOrbitRings(in: scene)
+
+        if let sun = scene.rootNode.childNode(withName: "Sun", recursively: true) {
             sun.eulerAngles.y = angle(for: elapsedSeconds, duration: sunRotationDuration)
         }
 
-        for planet in Planet.modelPlanets {
-            registry
-                .node(named: "\(planet.name) Orbit Spinner")?
-                .eulerAngles.y = angle(for: elapsedSeconds, duration: planet.orbitDuration)
+        for definition in beltDefinitions {
+            let rotation = beltRotationAngle(for: definition, elapsedSeconds: elapsedSeconds)
+            scene.rootNode
+                .childNode(withName: "\(definition.id) Rotation Root", recursively: true)?
+                .eulerAngles.y = rotation
+        }
 
-            if let planetNode = registry.node(named: planet.name) {
+        SCNTransaction.begin()
+        SCNTransaction.animationDuration = 0
+        SCNTransaction.disableActions = true
+
+        for planet in Planet.modelPlanets {
+            let orbitPlaneNode = scene.rootNode
+                .childNode(withName: "\(planet.name) Tilted Orbit Plane", recursively: true)
+            let orbitSpinnerNode = scene.rootNode
+                .childNode(withName: "\(planet.name) Orbit Spinner", recursively: true)
+
+            let ephemerisPosition = simulationMode.replayStore?
+                .scenePosition(for: planet.name, date: simulationDate)
+                ?? SolarSystemEphemerisStore.shared.scenePosition(
+                    for: planet.name,
+                    date: simulationDate
+                )
+            if let ephemerisPosition {
+                orbitPlaneNode?.eulerAngles = SCNVector3Zero
+                orbitSpinnerNode?.eulerAngles = SCNVector3Zero
+                if let planetNode = scene.rootNode.childNode(withName: planet.name, recursively: true) {
+                    planetNode.position = ephemerisPosition
+                    planetNode.opacity = 1
+                }
+            }
+
+            if let planetNode = scene.rootNode.childNode(withName: planet.name, recursively: true) {
                 planetNode.eulerAngles = SCNVector3(0, angle(for: elapsedSeconds, duration: planet.rotationDuration), planet.axialTilt)
             }
         }
 
         for moon in satelliteMoons {
-            registry
-                .node(named: moon.orbitSpinnerName)?
-                .eulerAngles.y = angle(for: elapsedSeconds, duration: moon.orbitDuration)
+            let parentPosition = simulationMode.replayStore?
+                .scenePosition(for: moon.parentName, date: simulationDate)
+                ?? SolarSystemEphemerisStore.shared.scenePosition(
+                    for: moon.parentName,
+                    date: simulationDate
+                )
+            guard
+                let parentPosition,
+                let moonOrbitAnchor = scene.rootNode.childNode(withName: moon.ephemerisOrbitAnchorName, recursively: true)
+            else { continue }
 
-            if let moonNode = registry.node(named: moon.name) {
+            moonOrbitAnchor.position = parentPosition
+        }
+
+        for moon in satelliteMoons {
+            let orbitSpinnerNode = scene.rootNode
+                .childNode(withName: moon.orbitSpinnerName, recursively: true)
+
+            let regularEphemerisPosition = SolarSystemEphemerisStore.shared.scenePosition(
+                for: moon.name,
+                date: simulationDate,
+                relativeTo: moon.parentName
+            )
+            let moonPosition: SCNVector3? = if let replayStore = simulationMode.replayStore {
+                // Use replay SPICE wherever it is present. The compact Voyager
+                // packs contain Earth's Moon but not every planetary
+                // satellite, so retain the normal calculated ephemeris as the
+                // fallback instead of removing those moons from the scene.
+                replayStore.scenePosition(
+                    for: moon.name,
+                    date: simulationDate,
+                    relativeTo: moon.parentName
+                ) ?? regularEphemerisPosition
+            } else {
+                regularEphemerisPosition
+            }
+            if let moonPosition,
+               scene.rootNode.childNode(withName: moon.name, recursively: true) != nil {
+                scene.rootNode
+                    .childNode(withName: "\(moon.name) Tilted Orbit Plane", recursively: true)?
+                    .eulerAngles = SCNVector3Zero
+                orbitSpinnerNode?.eulerAngles = SCNVector3Zero
+                if let moonNode = scene.rootNode.childNode(withName: moon.name, recursively: true) {
+                    moonNode.position = moonPosition
+                    moonNode.opacity = 1
+                }
+            } else if let moonNode = scene.rootNode.childNode(withName: moon.name, recursively: true) {
+                moonNode.opacity = 0
+            }
+
+            if let moonNode = scene.rootNode.childNode(withName: moon.name, recursively: true) {
                 moonNode.eulerAngles = SCNVector3(0, angle(for: elapsedSeconds, duration: moon.rotationDuration), moon.axialTilt)
             }
         }
+
+        if let replayStore = simulationMode.replayStore,
+           let spacecraftName = simulationMode.spacecraftName,
+           let spacecraftPosition = replayStore.scenePosition(
+               for: spacecraftName,
+               date: simulationDate
+           ),
+           let spacecraft = scene.rootNode.childNode(
+               withName: spacecraftName,
+               recursively: true
+           ) {
+            spacecraft.position = spacecraftPosition
+            spacecraft.opacity = 1
+            let completedSegments = replayStore.completedSegmentCount(at: simulationDate)
+            scene.rootNode
+                .childNode(withName: "\(spacecraftName) Trail", recursively: true)?
+                .geometry?
+                .elements
+                .first?
+                .primitiveRange = NSRange(location: 0, length: completedSegments)
+            if let tipStart = replayStore.trailTipStartPosition(at: simulationDate) {
+                scene.rootNode
+                    .childNode(withName: "\(spacecraftName) Trail Tip", recursively: true)?
+                    .geometry = trajectoryGeometry(
+                        positions: [tipStart, spacecraftPosition],
+                        color: sceneColor(
+                            red: simulationMode.trailColor.red,
+                            green: simulationMode.trailColor.green,
+                            blue: simulationMode.trailColor.blue,
+                            alpha: 0.92
+                        )
+                    )
+            }
+        }
+
+        SCNTransaction.commit()
     }
 
-    static func applySimulationTime(_ elapsedSeconds: TimeInterval, to scene: SCNScene?) {
-        guard let scene else { return }
-        applySimulationTime(elapsedSeconds, using: SceneNodeRegistry(scene: scene))
+    private static func updateEphemerisOrbitRings(in scene: SCNScene) {
+        guard let solarSystem = scene.rootNode.childNode(withName: "Centered Solar System Model", recursively: true) else { return }
+        for planet in Planet.modelPlanets {
+            let trajectoryName = "\(planet.name) Ephemeris Trajectory"
+            if solarSystem.childNode(withName: trajectoryName, recursively: false) == nil {
+                let positions = SolarSystemEphemerisStore.shared.orbitRingPositions(
+                    for: planet.name,
+                    sampleCount: 1_024
+                )
+                guard positions.count >= 2 else { continue }
+
+                upsertTrajectoryNode(
+                    named: trajectoryName,
+                    positions: positions,
+                    color: planet.orbitColor,
+                    initialOpacity: 1,
+                    in: solarSystem
+                )
+            }
+
+            hideLegacyPlanetOrbitRing(named: planet.name, in: scene)
+        }
+
+        for moon in satelliteMoons {
+            let moonTrajectoryName = moon.ephemerisTrajectoryName
+            let moonOrbitAnchor: SCNNode
+            if let existingAnchor = solarSystem.childNode(withName: moon.ephemerisOrbitAnchorName, recursively: false) {
+                moonOrbitAnchor = existingAnchor
+            } else {
+                let anchor = SCNNode()
+                anchor.name = moon.ephemerisOrbitAnchorName
+                solarSystem.addChildNode(anchor)
+                moonOrbitAnchor = anchor
+            }
+
+            guard moonOrbitAnchor.childNode(withName: moonTrajectoryName, recursively: false) == nil else { continue }
+
+            let moonPositions = SolarSystemEphemerisStore.shared.orbitRingPositions(
+                for: moon.name,
+                sampleCount: 512
+            )
+            guard moonPositions.count >= 2 else { continue }
+
+            upsertTrajectoryNode(
+                named: moonTrajectoryName,
+                positions: moonPositions,
+                color: sceneColor(white: 0.72, alpha: 0.75),
+                initialOpacity: 0,
+                in: moonOrbitAnchor
+            )
+        }
+    }
+
+    private static func upsertTrajectoryNode(
+        named name: String,
+        positions: [SCNVector3],
+        color: Any,
+        initialOpacity: CGFloat,
+        in parentNode: SCNNode
+    ) {
+        if let trajectoryNode = parentNode.childNode(withName: name, recursively: false) {
+            trajectoryNode.geometry = trajectoryGeometry(positions: positions, color: color)
+        } else {
+            let trajectoryNode = SCNNode(geometry: trajectoryGeometry(positions: positions, color: color))
+            trajectoryNode.name = name
+            trajectoryNode.renderingOrder = -5
+            trajectoryNode.opacity = initialOpacity
+            parentNode.addChildNode(trajectoryNode)
+        }
+    }
+
+    private static func hideLegacySolarSystemOrbitRings(in scene: SCNScene) {
+        for planet in Planet.modelPlanets {
+            hideLegacyPlanetOrbitRing(named: planet.name, in: scene)
+        }
+
+        scene.rootNode
+            .childNode(withName: "Moon Orbit Ring", recursively: true)?
+            .opacity = 0
+    }
+
+    private static func hideLegacyPlanetOrbitRing(named planetName: String, in scene: SCNScene) {
+        scene.rootNode
+            .childNode(withName: "\(planetName) Tilted Orbit Plane", recursively: true)?
+            .childNode(withName: "Orbit Ring", recursively: false)?
+            .opacity = 0
     }
 
     static func moveSkySphere(in scene: SCNScene?, to position: SCNVector3) {
@@ -1340,11 +2550,10 @@ enum StarfieldSceneFactory {
             .position = position
     }
 
-    static func moveSkySphere(using registry: SceneNodeRegistry, to position: SCNVector3) {
-        registry.node(named: skySphereNodeName)?.position = position
-    }
-
-    static func makeScene(for starSystem: StarSystem) -> SCNScene {
+    static func makeScene(
+        for starSystem: StarSystem,
+        simulationMode: SimulationMode = .regular
+    ) -> SCNScene {
         // This is the root of the whole 3D world: background color, lighting,
         // enclosing spherical skybox, and one independently selectable system.
         let scene = SCNScene()
@@ -1361,7 +2570,7 @@ enum StarfieldSceneFactory {
 
         addSkySphere(to: scene)
         if starSystem == .solarSystem {
-            addSolarSystem(to: scene)
+            addSolarSystem(to: scene, simulationMode: simulationMode)
         } else {
             addPlaceholderStarSystem(starSystem, to: scene)
         }
@@ -1389,7 +2598,10 @@ enum StarfieldSceneFactory {
         scene.rootNode.addChildNode(node)
     }
 
-    private static func addSolarSystem(to scene: SCNScene) {
+    private static func addSolarSystem(
+        to scene: SCNScene,
+        simulationMode: SimulationMode
+    ) {
         // All model content lives under one parent node at the origin. This
         // makes it clear that the solar system is the center of the skybox and
         // avoids leaving random free-floating stars inside the navigable area.
@@ -1400,8 +2612,303 @@ enum StarfieldSceneFactory {
         Planet.modelPlanets.forEach { planet in
             addPlanet(planet, to: solarSystem)
         }
+        // Mission replay adds a spacecraft and trail to the same complete
+        // Solar System scene; belts and their streaming detail remain active.
+        addMinorBodyBelts(to: solarSystem)
+        if simulationMode.replayStore != nil {
+            addMissionReplay(simulationMode, to: solarSystem)
+        }
 
         scene.rootNode.addChildNode(solarSystem)
+    }
+
+    private static func addMissionReplay(
+        _ simulationMode: SimulationMode,
+        to solarSystem: SCNNode
+    ) {
+        guard
+            let store = simulationMode.replayStore,
+            let spacecraftName = simulationMode.spacecraftName
+        else { return }
+
+        let geometry = SCNSphere(radius: missionSpacecraftRenderedRadius)
+        geometry.segmentCount = 32
+        geometry.firstMaterial = material(
+            diffuse: sceneColor(red: 0.86, green: 0.90, blue: 0.96),
+            emission: sceneColor(
+                red: simulationMode.trailColor.red * 0.45,
+                green: simulationMode.trailColor.green * 0.45,
+                blue: simulationMode.trailColor.blue * 0.45
+            )
+        )
+
+        let probe = SCNNode(geometry: geometry)
+        probe.name = spacecraftName
+        probe.opacity = 0
+        solarSystem.addChildNode(probe)
+        addDistanceMarker(
+            named: spacecraftName,
+            radius: missionSpacecraftRenderedRadius,
+            to: probe
+        )
+
+        let positions = store.trajectoryPositions()
+        guard positions.count >= 2 else { return }
+        let trailGeometry = trajectoryGeometry(
+            positions: positions,
+            color: sceneColor(
+                red: simulationMode.trailColor.red,
+                green: simulationMode.trailColor.green,
+                blue: simulationMode.trailColor.blue,
+                alpha: 0.92
+            )
+        )
+        trailGeometry.elements.first?.primitiveRange = NSRange(location: 0, length: 0)
+        let trail = SCNNode(geometry: trailGeometry)
+        trail.name = "\(spacecraftName) Trail"
+        trail.renderingOrder = -4
+        solarSystem.addChildNode(trail)
+
+        let trailTip = SCNNode()
+        trailTip.name = "\(spacecraftName) Trail Tip"
+        trailTip.renderingOrder = -4
+        solarSystem.addChildNode(trailTip)
+    }
+
+    private static func addMinorBodyBelts(to solarSystem: SCNNode) {
+        // Each distant belt is one point-primitive geometry, so thousands of
+        // apparent objects cost one scene node and one draw submission rather
+        // than thousands of independently traversed SCNNodes.
+        for definition in beltDefinitions {
+            let rotationRoot = SCNNode()
+            rotationRoot.name = "\(definition.id) Rotation Root"
+            let node = SCNNode(geometry: distantBeltGeometry(for: definition))
+            node.name = "\(definition.id) Distant Point Cloud"
+            node.renderingOrder = -10
+            rotationRoot.addChildNode(node)
+            solarSystem.addChildNode(rotationRoot)
+        }
+    }
+
+    static func setDistantBeltVisible(
+        _ visible: Bool,
+        definition: BeltDefinition,
+        in scene: SCNScene
+    ) {
+        scene.rootNode
+            .childNode(
+                withName: "\(definition.id) Distant Point Cloud",
+                recursively: true
+            )?
+            .opacity = visible ? 1 : 0
+    }
+
+    private static var distantBeltGeometryCache: [String: SCNGeometry] = [:]
+
+    private static func distantBeltGeometry(for definition: BeltDefinition) -> SCNGeometry {
+        if let cachedGeometry = distantBeltGeometryCache[definition.id] {
+            return cachedGeometry
+        }
+
+        var random = DeterministicRandom(seed: definition.seed)
+        var vertices: [SCNVector3] = []
+        vertices.reserveCapacity(definition.distantPointCount)
+
+        for _ in 0..<definition.distantPointCount {
+            let angle = random.next(in: 0...(.pi * 2))
+            // Square-root interpolation distributes points by annular area
+            // instead of crowding them toward the inner edge.
+            let innerSquared = definition.innerRadius * definition.innerRadius
+            let outerSquared = definition.outerRadius * definition.outerRadius
+            let radius = sqrt(
+                innerSquared + random.nextUnit() * (outerSquared - innerSquared)
+            )
+            let verticalBias = random.next(in: -1...1)
+            let y = verticalBias * abs(verticalBias) * definition.verticalHalfThickness
+            vertices.append(SCNVector3(cos(angle) * radius, y, sin(angle) * radius))
+        }
+
+        let source = SCNGeometrySource(vertices: vertices)
+        let indices = (0..<vertices.count).map(Int32.init)
+        let element = SCNGeometryElement(indices: indices, primitiveType: .point)
+        let geometry = SCNGeometry(sources: [source], elements: [element])
+
+        let color = sceneColor(
+            red: definition.color.red,
+            green: definition.color.green,
+            blue: definition.color.blue,
+            alpha: 0.72
+        )
+        let material = SCNMaterial()
+        material.diffuse.contents = color
+        material.emission.contents = color
+        material.lightingModel = .constant
+        material.writesToDepthBuffer = false
+        geometry.firstMaterial = material
+
+        distantBeltGeometryCache[definition.id] = geometry
+        return geometry
+    }
+
+    static func makeDetailedAsteroidSector(
+        for definition: BeltDefinition,
+        sectorIndex: Int,
+        highDetail: Bool
+    ) -> SCNNode {
+        // Only this temporary sector root and its visible nodes are retained.
+        // All transforms are deterministically regenerated from the sector seed.
+        let sectorRoot = SCNNode()
+        sectorRoot.name = "\(definition.id) Detail Sector \(sectorIndex)"
+
+        let mixedSeed = definition.seed
+            ^ UInt64(truncatingIfNeeded: sectorIndex &* 0x45D9F3B)
+            ^ 0xD1B54A32D192ED03
+        var random = DeterministicRandom(seed: mixedSeed)
+        let sectorWidth = CGFloat.pi * 2 / CGFloat(definition.sectorCount)
+        let sectorStart = CGFloat(sectorIndex) * sectorWidth
+
+        for _ in 0..<definition.detailedAsteroidsPerSector {
+            let angle = sectorStart + random.nextUnit() * sectorWidth
+            let innerSquared = definition.innerRadius * definition.innerRadius
+            let outerSquared = definition.outerRadius * definition.outerRadius
+            let radius = sqrt(
+                innerSquared + random.nextUnit() * (outerSquared - innerSquared)
+            )
+            let y = random.next(in: -definition.verticalHalfThickness...definition.verticalHalfThickness)
+            let renderedRadius = random.next(
+                in: definition.minimumRenderedRadius...definition.maximumRenderedRadius
+            )
+            let shapeX = random.next(in: 0.65...1.45)
+            let shapeY = random.next(in: 0.55...1.25)
+            let shapeZ = random.next(in: 0.65...1.45)
+            let materialVariant = Int(random.nextUInt64() % 3)
+
+            let asteroidContainer = SCNNode()
+            asteroidContainer.position = SCNVector3(
+                cos(angle) * radius,
+                y,
+                sin(angle) * radius
+            )
+            asteroidContainer.scale = SCNVector3(
+                renderedRadius,
+                renderedRadius,
+                renderedRadius
+            )
+
+            let asteroidBody = SCNNode(
+                geometry: detailedAsteroidGeometry(
+                    highDetail: highDetail,
+                    materialVariant: materialVariant
+                )
+            )
+            // Asteroids deliberately have no names, labels, registry entries,
+            // physics bodies, or individual orbit actions.
+            asteroidBody.scale = SCNVector3(shapeX, shapeY, shapeZ)
+            asteroidBody.eulerAngles = SCNVector3(
+                random.next(in: 0...(.pi * 2)),
+                random.next(in: 0...(.pi * 2)),
+                random.next(in: 0...(.pi * 2))
+            )
+            asteroidContainer.addChildNode(asteroidBody)
+
+            let marker = makeAsteroidVisualMarker(
+                verticalOffset: max(shapeX, shapeY, shapeZ) +
+                    asteroidMarkerRadiusFraction * 2
+            )
+            asteroidContainer.addChildNode(marker)
+            sectorRoot.addChildNode(asteroidContainer)
+        }
+
+        return sectorRoot
+    }
+
+    static func setDetailedAsteroidGeometry(in sectorRoot: SCNNode, highDetail: Bool) {
+        for asteroidContainer in sectorRoot.childNodes {
+            guard
+                let asteroidBody = asteroidContainer.childNodes.first,
+                let currentGeometry = asteroidBody.geometry
+            else { continue }
+            let materialVariant =
+                lowDetailAsteroidGeometries.firstIndex(where: { $0 === currentGeometry }) ??
+                highDetailAsteroidGeometries.firstIndex(where: { $0 === currentGeometry }) ??
+                0
+            asteroidBody.geometry = detailedAsteroidGeometry(
+                highDetail: highDetail,
+                materialVariant: materialVariant
+            )
+        }
+    }
+
+    static func detailedAsteroidReferences(
+        in sectorRoot: SCNNode
+    ) -> [DetailedAsteroidReference] {
+        sectorRoot.childNodes.compactMap { asteroidContainer in
+            guard asteroidContainer.childNodes.count >= 2 else { return nil }
+            let body = asteroidContainer.childNodes[0]
+            let marker = asteroidContainer.childNodes[1]
+            let renderedRadius = asteroidContainer.scale.x
+            let shapeRadius = max(body.scale.x, body.scale.y, body.scale.z)
+            return DetailedAsteroidReference(
+                body: asteroidContainer,
+                marker: marker,
+                renderedRadius: renderedRadius,
+                radius: renderedRadius * shapeRadius
+            )
+        }
+    }
+
+    private static func makeAsteroidVisualMarker(verticalOffset: CGFloat) -> SCNNode {
+        // The marker's authored radius is a tiny fraction of one asteroid
+        // radius. Runtime distance compensation keeps it screen-stable.
+        let geometry = SCNSphere(radius: asteroidMarkerRadiusFraction)
+        geometry.segmentCount = 6
+        let material = SCNMaterial()
+        material.diffuse.contents = sceneColor(white: 1)
+        material.emission.contents = sceneColor(white: 1)
+        material.lightingModel = .constant
+        material.writesToDepthBuffer = false
+        geometry.firstMaterial = material
+
+        let marker = SCNNode(geometry: geometry)
+        marker.position = SCNVector3(0, verticalOffset, 0)
+        marker.renderingOrder = 1000
+        return marker
+    }
+
+    private static let lowDetailAsteroidGeometries: [SCNGeometry] = makeAsteroidGeometries(segmentCount: 5)
+    private static let highDetailAsteroidGeometries: [SCNGeometry] = makeAsteroidGeometries(segmentCount: 14)
+
+    private static func makeAsteroidGeometries(segmentCount: Int) -> [SCNGeometry] {
+        let colors: [(CGFloat, CGFloat, CGFloat)] = [
+            (0.33, 0.31, 0.28),
+            (0.43, 0.39, 0.34),
+            (0.27, 0.28, 0.29)
+        ]
+
+        return colors.map { color in
+            let sphere = SCNSphere(radius: 1)
+            sphere.segmentCount = segmentCount
+            let material = SCNMaterial()
+            material.diffuse.contents = sceneColor(
+                red: color.0,
+                green: color.1,
+                blue: color.2
+            )
+            material.specular.contents = sceneColor(white: 0.08)
+            material.shininess = 0.08
+            sphere.firstMaterial = material
+            return sphere
+        }
+    }
+
+    private static func detailedAsteroidGeometry(
+        highDetail: Bool,
+        materialVariant: Int
+    ) -> SCNGeometry {
+        let geometries = highDetail
+            ? highDetailAsteroidGeometries
+            : lowDetailAsteroidGeometries
+        return geometries[materialVariant % geometries.count]
     }
 
     private static func addPlaceholderStarSystem(_ starSystem: StarSystem, to scene: SCNScene) {
@@ -1459,20 +2966,13 @@ enum StarfieldSceneFactory {
     }
 
     private static func addPlanet(_ planet: Planet, to solarSystem: SCNNode) {
-        // PLANET ORBIT STRUCTURE:
-        // 1. orbitPlaneNode is tilted in 3D, so the planet's whole orbit is not
-        //    locked to the flat X/Z plane.
-        // 2. orbitSpinnerNode rotates forever inside that tilted plane.
-        // 3. planetNode is offset from the Sun by orbitRadius, so spinning the
-        //    parent makes the planet orbit around the Sun.
+        // The old circular orbit scaffold remains only as a stable hierarchy for
+        // labels and moons. Solar System placement is hidden until Horizons data
+        // supplies an actual position.
         let orbitPlaneNode = SCNNode()
         orbitPlaneNode.name = "\(planet.name) Tilted Orbit Plane"
         orbitPlaneNode.eulerAngles = planet.orbitTilt
         solarSystem.addChildNode(orbitPlaneNode)
-
-        // The orbit ring is visual-only. It is added to the same tilted parent
-        // as the planet, so the guide ring matches the 3D path the planet takes.
-        addOrbitRing(radius: planet.orbitRadius, color: planet.orbitColor, to: orbitPlaneNode)
 
         let orbitSpinnerNode = SCNNode()
         orbitSpinnerNode.name = "\(planet.name) Orbit Spinner"
@@ -1484,7 +2984,8 @@ enum StarfieldSceneFactory {
 
         let planetNode = SCNNode(geometry: planetGeometry)
         planetNode.name = planet.name
-        planetNode.position = SCNVector3(planet.orbitRadius, 0, 0)
+        planetNode.position = SCNVector3Zero
+        planetNode.opacity = 0
         planetNode.eulerAngles.z = planet.axialTilt
         orbitSpinnerNode.addChildNode(planetNode)
         addDistanceMarker(named: planet.name, radius: planet.visualRadius, to: planetNode)
@@ -1493,9 +2994,7 @@ enum StarfieldSceneFactory {
             addPlanetaryRing(ring, to: planetNode)
         }
 
-        if planet.name == "Earth" {
-            addMoons(for: planet.name, to: planetNode)
-        }
+        addMoons(for: planet.name, to: planetNode)
 
         // Planet orbit and rotation are applied from absolute simulation time
         // in applySimulationTime(_:to:) rather than SCNActions. This keeps
@@ -1508,21 +3007,21 @@ enum StarfieldSceneFactory {
         // planet. Radius, orbital distance, orbital period, and rotation
         // period all use the same AU/second scale as the planets.
         for moon in satelliteMoons where moon.parentName == parentName {
-            _ = addMoon(named: moon.name, to: planetNode)
+            addMoon(named: moon.name, to: planetNode)
         }
     }
 
-    @discardableResult
-    static func addMoon(named moonName: String, to planetNode: SCNNode) -> SCNNode? {
+    static func addMoon(named moonName: String, to planetNode: SCNNode) {
         // The staged loader calls this for one moon per frame. Keeping the
         // lookup and duplicate guard in the scene factory also makes this API
         // safe for future systems that may request individual satellites.
         guard
             let moon = satelliteMoons.first(where: { $0.name == moonName }),
-            planetNode.childNode(withName: "\(moon.name) Tilted Orbit Plane", recursively: false) == nil
-        else { return nil }
+            let moonAnchor = ephemerisMoonAnchor(for: moon, near: planetNode, createIfNeeded: true),
+            moonAnchor.childNode(withName: "\(moon.name) Tilted Orbit Plane", recursively: false) == nil
+        else { return }
 
-        return addSatelliteMoon(moon, to: planetNode)
+        addSatelliteMoon(moon, to: moonAnchor)
     }
 
     static func removeMoons(for parentName: String, from planetNode: SCNNode) {
@@ -1530,18 +3029,31 @@ enum StarfieldSceneFactory {
         // geometry, marker text, orbit ring, and spinner all live inside that
         // parent, so removal is cheap and complete.
         for moon in satelliteMoons where moon.parentName == parentName {
-            planetNode
+            ephemerisMoonAnchor(for: moon, near: planetNode, createIfNeeded: false)?
                 .childNode(withName: "\(moon.name) Tilted Orbit Plane", recursively: false)?
                 .removeFromParentNode()
         }
     }
 
-    private static func addSatelliteMoon(_ moon: PlanetMoon, to planetNode: SCNNode) -> SCNNode {
+    private static func ephemerisMoonAnchor(for moon: PlanetMoon, near planetNode: SCNNode, createIfNeeded: Bool) -> SCNNode? {
+        guard let solarSystem = planetNode.parent?.parent?.parent else { return nil }
+        if let existingAnchor = solarSystem.childNode(withName: moon.ephemerisOrbitAnchorName, recursively: false) {
+            return existingAnchor
+        }
+        guard createIfNeeded else { return nil }
+
+        let anchor = SCNNode()
+        anchor.name = moon.ephemerisOrbitAnchorName
+        solarSystem.addChildNode(anchor)
+        return anchor
+    }
+
+    private static func addSatelliteMoon(_ moon: PlanetMoon, to moonAnchor: SCNNode) {
         let moonOrbitPlaneNode = SCNNode()
         moonOrbitPlaneNode.name = "\(moon.name) Tilted Orbit Plane"
         moonOrbitPlaneNode.eulerAngles = moon.orbitTilt
-        moonOrbitPlaneNode.opacity = moon.parentName == "Earth" ? 1 : 0
-        planetNode.addChildNode(moonOrbitPlaneNode)
+        moonOrbitPlaneNode.opacity = 1
+        moonAnchor.addChildNode(moonOrbitPlaneNode)
 
         addOrbitRing(
             radius: moon.orbitRadius,
@@ -1562,14 +3074,14 @@ enum StarfieldSceneFactory {
 
         let moonNode = SCNNode(geometry: moonGeometry)
         moonNode.name = moon.name
-        moonNode.position = SCNVector3(moon.orbitRadius, 0, 0)
+        moonNode.position = SCNVector3Zero
+        moonNode.opacity = 0
         moonNode.eulerAngles.z = moon.axialTilt
         moonOrbitSpinnerNode.addChildNode(moonNode)
         addDistanceMarker(named: moon.name, radius: moon.radius, to: moonNode)
 
         // Moon orbit and rotation are applied from absolute simulation time in
         // applySimulationTime(_:to:), matching the planet animation system.
-        return moonOrbitPlaneNode
     }
 
     private static func addOrbitRing(radius: CGFloat, color: Any, to orbitPlaneNode: SCNNode, name: String = "Orbit Ring", opacity: CGFloat = 1, segmentCount: Int = 512) {
@@ -1600,6 +3112,21 @@ enum StarfieldSceneFactory {
         }
 
         let source = SCNGeometrySource(vertices: vertices)
+        let element = SCNGeometryElement(indices: indices, primitiveType: .line)
+        let geometry = SCNGeometry(sources: [source], elements: [element])
+        geometry.firstMaterial = orbitLineMaterial(color: color)
+        return geometry
+    }
+
+    private static func trajectoryGeometry(positions: [SCNVector3], color: Any) -> SCNGeometry {
+        var indices: [Int32] = []
+        indices.reserveCapacity(max(positions.count - 1, 0) * 2)
+        for index in 0..<(positions.count - 1) {
+            indices.append(Int32(index))
+            indices.append(Int32(index + 1))
+        }
+
+        let source = SCNGeometrySource(vertices: positions)
         let element = SCNGeometryElement(indices: indices, primitiveType: .line)
         let geometry = SCNGeometry(sources: [source], elements: [element])
         geometry.firstMaterial = orbitLineMaterial(color: color)
@@ -1684,91 +3211,54 @@ enum StarfieldSceneFactory {
     }
 
     private static func addDistanceMarker(named name: String, radius: CGFloat, to bodyNode: SCNNode) {
-        // Markers stay attached to their body and face the camera. The
-        // InteractiveSCNView scales them based on camera distance, so the white
-        // name remains the same apparent screen size at any range. A textured
-        // plane is much cheaper to render than tessellated, extruded SCNText.
-        let markerImage = markerImage(named: name)
-        let imageSize = markerImageSize(markerImage)
-        let aspectRatio = max(imageSize.width / max(imageSize.height, 1), 1)
-        let textScale = radius * 0.24
-        let markerPlane = SCNPlane(width: aspectRatio * textScale, height: textScale)
-        markerPlane.firstMaterial = markerMaterial(texture: markerImage)
-
-        let markerRoot = SCNNode(geometry: markerPlane)
+        // Markers share the body's positional parent but are not children of
+        // the rotating body itself. This keeps axial rotation—especially the
+        // deliberately fast Sun rotation—from moving the label attachment.
+        guard let markerParent = bodyNode.parent else { return }
+        let markerRoot = SCNNode()
         markerRoot.name = "\(name) Distance Marker"
-        markerRoot.position = SCNVector3(0, radius + 0.00001, 0)
+        markerRoot.position = SCNVector3(
+            bodyNode.position.x,
+            bodyNode.position.y + radius + 0.00001,
+            bodyNode.position.z
+        )
         markerRoot.opacity = 1
-        markerRoot.renderingOrder = 1000
 
         let billboard = SCNBillboardConstraint()
         billboard.freeAxes = .all
         markerRoot.constraints = [billboard]
 
+        let textGeometry = SCNText(string: name, extrusionDepth: 0.15)
+        textGeometry.flatness = 0.2
+        textGeometry.firstMaterial = markerMaterial()
+
+        let textNode = SCNNode(geometry: textGeometry)
+        let bounds = textGeometry.boundingBox
+        textNode.pivot = SCNMatrix4MakeTranslation(
+            (bounds.min.x + bounds.max.x) / 2,
+            bounds.min.y,
+            0
+        )
         // The un-compensated text is only a fraction of its object's real
         // radius. updateDistanceMarkers later applies inverse-radius and
         // distance compensation so this remains a stable screen-space label.
-        bodyNode.addChildNode(markerRoot)
+        let textScale = radius * 0.24
+        textNode.scale = SCNVector3(textScale, textScale, textScale)
+        textNode.position = SCNVector3(0, 0, 0)
+        markerRoot.addChildNode(textNode)
+
+        markerParent.addChildNode(markerRoot)
     }
 
-    private static func markerMaterial(texture: Any) -> SCNMaterial {
-        // The bitmap contains white text with transparent surroundings.
-        // multiply.contents changes white to the lock color without rebuilding
-        // geometry or touching materials during every frame.
+    private static func markerMaterial() -> SCNMaterial {
+        // White, self-lit marker material so distant labels are readable even
+        // on the dark side of an orbit.
         let material = SCNMaterial()
-        material.diffuse.contents = texture
-        material.multiply.contents = markerUnlockedColor
+        material.diffuse.contents = markerUnlockedColor
+        material.emission.contents = markerUnlockedColor
         material.lightingModel = .constant
         material.isDoubleSided = true
-        material.writesToDepthBuffer = false
-        material.readsFromDepthBuffer = false
-        material.transparencyMode = .aOne
         return material
-    }
-
-    private static var markerImageCache: [String: Any] = [:]
-
-    private static func markerImage(named name: String) -> Any {
-        if let cachedImage = markerImageCache[name] {
-            return cachedImage
-        }
-
-        #if canImport(UIKit)
-        let font = UIFont.systemFont(ofSize: 48, weight: .semibold)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: UIColor.white
-        ]
-        let measuredSize = (name as NSString).size(withAttributes: attributes)
-        let canvasSize = CGSize(width: ceil(measuredSize.width) + 16, height: ceil(measuredSize.height) + 12)
-        let renderer = UIGraphicsImageRenderer(size: canvasSize)
-        let image = renderer.image { _ in
-            (name as NSString).draw(at: CGPoint(x: 8, y: 6), withAttributes: attributes)
-        }
-        #elseif canImport(AppKit)
-        let font = NSFont.systemFont(ofSize: 48, weight: .semibold)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: NSColor.white
-        ]
-        let measuredSize = (name as NSString).size(withAttributes: attributes)
-        let canvasSize = NSSize(width: ceil(measuredSize.width) + 16, height: ceil(measuredSize.height) + 12)
-        let image = NSImage(size: canvasSize)
-        image.lockFocus()
-        (name as NSString).draw(at: NSPoint(x: 8, y: 6), withAttributes: attributes)
-        image.unlockFocus()
-        #endif
-
-        markerImageCache[name] = image
-        return image
-    }
-
-    private static func markerImageSize(_ image: Any) -> CGSize {
-        #if canImport(UIKit)
-        return (image as? UIImage)?.size ?? CGSize(width: 1, height: 1)
-        #elseif canImport(AppKit)
-        return (image as? NSImage)?.size ?? CGSize(width: 1, height: 1)
-        #endif
     }
 
     struct Planet {
@@ -1793,13 +3283,13 @@ enum StarfieldSceneFactory {
         // simulation unit is one astronomical unit, so Earth's orbitRadius is
         // 1.0 and every planet's visualRadius is its real radius in AU.
         static let modelPlanets: [Planet] = [
-            Planet(name: "Mercury", orbitRadius: astronomicalUnitScale * 0.387, visualRadius: 0.00001631, emissionColor: nil, specularColor: sceneColor(white: 0.08), shininess: 0.12, orbitColor: orbitGuideColor, orbitTilt: SCNVector3(degrees(7), degrees(2), degrees(-3)), axialTilt: degrees(2), orbitDuration: 7_600_521.6, rotationDuration: 5_067_000, ring: nil),
-            Planet(name: "Venus", orbitRadius: astronomicalUnitScale * 0.723, visualRadius: 0.00004045, emissionColor: nil, specularColor: sceneColor(white: 0.18), shininess: 0.25, orbitColor: orbitGuideColor, orbitTilt: SCNVector3(degrees(3), degrees(-4), degrees(6)), axialTilt: degrees(177), orbitDuration: 19_414_166.4, rotationDuration: 20_995_200, ring: nil),
-            Planet(name: "Earth", orbitRadius: astronomicalUnitScale, visualRadius: 0.00004259, emissionColor: sceneColor(red: 0.01, green: 0.03, blue: 0.07), specularColor: sceneColor(white: 0.42), shininess: 0.75, orbitColor: orbitGuideColor, orbitTilt: SCNVector3(degrees(0), degrees(0), degrees(0)), axialTilt: degrees(23.5), orbitDuration: 31_558_118.4, rotationDuration: 86_164, ring: nil),
-            Planet(name: "Mars", orbitRadius: astronomicalUnitScale * 1.524, visualRadius: 0.00002266, emissionColor: nil, specularColor: sceneColor(white: 0.12), shininess: 0.18, orbitColor: orbitGuideColor, orbitTilt: SCNVector3(degrees(5), degrees(7), degrees(-2)), axialTilt: degrees(25), orbitDuration: 59_355_072, rotationDuration: 88_642, ring: nil),
+            Planet(name: "Mercury", orbitRadius: astronomicalUnitScale * 0.387, visualRadius: 0.00001631, emissionColor: nil, specularColor: sceneColor(white: 0.08), shininess: 0.12, orbitColor: orbitGuideColor, orbitTilt: SCNVector3(degrees(7), degrees(2), degrees(-3)), axialTilt: degrees(2), orbitDuration: 7_600_521.6, rotationDuration: 5_067_360, ring: nil),
+            Planet(name: "Venus", orbitRadius: astronomicalUnitScale * 0.723, visualRadius: 0.00004045, emissionColor: nil, specularColor: sceneColor(white: 0.18), shininess: 0.25, orbitColor: orbitGuideColor, orbitTilt: SCNVector3(degrees(3), degrees(-4), degrees(6)), axialTilt: degrees(177), orbitDuration: 19_414_166.4, rotationDuration: -20_997_000, ring: nil),
+            Planet(name: "Earth", orbitRadius: astronomicalUnitScale, visualRadius: 0.00004259, emissionColor: sceneColor(red: 0.01, green: 0.03, blue: 0.07), specularColor: sceneColor(white: 0.42), shininess: 0.75, orbitColor: orbitGuideColor, orbitTilt: SCNVector3(degrees(0), degrees(0), degrees(0)), axialTilt: degrees(23.5), orbitDuration: 31_558_118.4, rotationDuration: 86_164.2, ring: nil),
+            Planet(name: "Mars", orbitRadius: astronomicalUnitScale * 1.524, visualRadius: 0.00002266, emissionColor: nil, specularColor: sceneColor(white: 0.12), shininess: 0.18, orbitColor: orbitGuideColor, orbitTilt: SCNVector3(degrees(5), degrees(7), degrees(-2)), axialTilt: degrees(25), orbitDuration: 59_355_072, rotationDuration: 88_642.4, ring: nil),
             Planet(name: "Jupiter", orbitRadius: astronomicalUnitScale * 5.203, visualRadius: 0.00046733, emissionColor: nil, specularColor: sceneColor(white: 0.18), shininess: 0.3, orbitColor: orbitGuideColor, orbitTilt: SCNVector3(degrees(-4), degrees(11), degrees(3)), axialTilt: degrees(3), orbitDuration: 374_335_776, rotationDuration: 35_730, ring: nil),
             Planet(name: "Saturn", orbitRadius: astronomicalUnitScale * 9.537, visualRadius: 0.00038926, emissionColor: nil, specularColor: sceneColor(white: 0.2), shininess: 0.32, orbitColor: orbitGuideColor, orbitTilt: SCNVector3(degrees(9), degrees(-13), degrees(5)), axialTilt: degrees(26.7), orbitDuration: 929_594_608, rotationDuration: 38_362, ring: PlanetaryRing(radius: 0.000936, thickness: 0.000012, tilt: degrees(18), color: sceneColor(red: 0.88, green: 0.78, blue: 0.55))),
-            Planet(name: "Uranus", orbitRadius: astronomicalUnitScale * 19.191, visualRadius: 0.00016953, emissionColor: nil, specularColor: sceneColor(white: 0.24), shininess: 0.45, orbitColor: orbitGuideColor, orbitTilt: SCNVector3(degrees(-13), degrees(9), degrees(-8)), axialTilt: degrees(98), orbitDuration: 2_651_218_560, rotationDuration: 62_064, ring: PlanetaryRing(radius: 0.00034, thickness: 0.000006, tilt: degrees(82), color: sceneColor(red: 0.60, green: 0.90, blue: 0.94))),
+            Planet(name: "Uranus", orbitRadius: astronomicalUnitScale * 19.191, visualRadius: 0.00016953, emissionColor: nil, specularColor: sceneColor(white: 0.24), shininess: 0.45, orbitColor: orbitGuideColor, orbitTilt: SCNVector3(degrees(-13), degrees(9), degrees(-8)), axialTilt: degrees(98), orbitDuration: 2_651_218_560, rotationDuration: -62_064, ring: PlanetaryRing(radius: 0.00034, thickness: 0.000006, tilt: degrees(82), color: sceneColor(red: 0.60, green: 0.90, blue: 0.94))),
             Planet(name: "Neptune", orbitRadius: astronomicalUnitScale * 30.07, visualRadius: 0.00016459, emissionColor: nil, specularColor: sceneColor(white: 0.26), shininess: 0.48, orbitColor: orbitGuideColor, orbitTilt: SCNVector3(degrees(6), degrees(16), degrees(11)), axialTilt: degrees(28), orbitDuration: 5_200_329_600, rotationDuration: 57_996, ring: nil)
         ]
     }
@@ -1837,9 +3327,19 @@ enum StarfieldSceneFactory {
         // Using absolute time keeps every body at the correct position for the
         // current time factor, even when the per-frame movement is extremely
         // small at low acceleration values.
-        guard duration > 0 else { return 0 }
-        let progress = elapsedSeconds.truncatingRemainder(dividingBy: duration) / duration
-        return CGFloat(progress) * .pi * 2
+        guard duration != 0 else { return 0 }
+        let magnitude = abs(duration)
+        let progress = elapsedSeconds.truncatingRemainder(dividingBy: magnitude) / magnitude
+        return CGFloat(progress) * .pi * 2 * (duration < 0 ? -1 : 1)
+    }
+
+    static func beltRotationAngle(
+        for definition: BeltDefinition,
+        elapsedSeconds: TimeInterval
+    ) -> CGFloat {
+        // SceneKit's positive Y rotation advances x/z polar angles in the
+        // opposite sign, hence the negative Keplerian phase here.
+        -angle(for: elapsedSeconds, duration: definition.representativeOrbitPeriod)
     }
 
     private static var orbitGuideColor: Any {
@@ -1875,37 +3375,26 @@ enum StarfieldSceneFactory {
         #endif
     }
 
-    private static var bodyTextureCache: [String: Any] = [:]
-
     private static func bodyTexture(named name: String, size: Int) -> Any {
         // Generates equirectangular-style procedural body textures. The
         // textures are not photographic maps, but they encode recognizable
         // real features: Earth's oceans/clouds, Mars polar caps, Jupiter's
         // bands and storm, Saturn's muted stripes, and cratered rocky worlds.
-        // Generated images are retained so Reset and system changes reuse them.
-        let cacheKey = "\(name)-\(size)"
-        if let cachedTexture = bodyTextureCache[cacheKey] {
-            return cachedTexture
-        }
-
         #if canImport(UIKit)
         let rect = CGRect(x: 0, y: 0, width: size, height: size)
         let renderer = UIGraphicsImageRenderer(size: rect.size)
-        let generatedTexture = renderer.image { ctx in
+        return renderer.image { ctx in
             drawBodyTexture(named: name, size: size, in: ctx.cgContext)
         }
         #elseif canImport(AppKit)
         let img = NSImage(size: NSSize(width: size, height: size))
         img.lockFocus()
+        defer { img.unlockFocus() }
         if let ctx = NSGraphicsContext.current?.cgContext {
             drawBodyTexture(named: name, size: size, in: ctx)
         }
-        img.unlockFocus()
-        let generatedTexture = img
+        return img
         #endif
-
-        bodyTextureCache[cacheKey] = generatedTexture
-        return generatedTexture
     }
 
     private static func drawBodyTexture(named name: String, size: Int, in ctx: CGContext) {
@@ -2103,26 +3592,15 @@ enum StarfieldSceneFactory {
         CGColor(red: red, green: green, blue: blue, alpha: alpha)
     }
 
-    private static var skyTextureCache: [String: Any] = [:]
-
     private static func skyTexture(size: Int, stars: Int) -> Any {
         // Generates the bitmap texture that is mapped onto the inside of the
         // sky sphere. Only the texture stars remain; there are no random 3D
-        // star objects inside the solar-system model area. The expensive star
-        // drawing is cached so scene resets reuse the same finished texture.
-        let cacheKey = "\(size)-\(stars)"
-        if let cachedTexture = skyTextureCache[cacheKey] {
-            return cachedTexture
-        }
-
+        // star objects inside the solar-system model area.
         #if canImport(UIKit)
-        let generatedTexture = renderStarsImage_iOS(size: size, starCount: stars, hueShift: 0.04)
+        return renderStarsImage_iOS(size: size, starCount: stars, hueShift: 0.04)
         #elseif canImport(AppKit)
-        let generatedTexture = renderStarsImage_macOS(size: size, starCount: stars, hueShift: 0.04)
+        return renderStarsImage_macOS(size: size, starCount: stars, hueShift: 0.04)
         #endif
-
-        skyTextureCache[cacheKey] = generatedTexture
-        return generatedTexture
     }
 
     #if canImport(UIKit)
@@ -2298,96 +3776,126 @@ enum StarfieldSceneFactory {
 // - Solar_System_ModelApp.swift line 10: defaultSize sets the starting landscape window size.
 // - Solar_System_ModelApp.swift line 11: windowResizability uses the content minimum size.
 //
-// Performance architecture:
-// - Line 33: SceneNodeRegistry begins the direct-reference cache used instead of recursive scene searches.
-// - Line 34: nodesByName stores each named SCNNode once.
-// - Line 42: rebuild(from:) refreshes the registry after a scene reset or moon-system removal.
-// - Line 47: register(subtree:) adds a lazily loaded moon without rescanning the whole scene.
-// - Line 439: nodeRegistry is the macOS view's persistent scene-node cache.
-// - Line 485: hudUpdatesPerSecond controls SwiftUI telemetry refresh frequency; simulation rendering stays at 60 Hz.
-// - Line 537: multisampling2X controls macOS antialiasing quality and GPU cost.
-// - Lines 667-672: updateMovement advances and renders simulation time directly in SceneKit.
-// - Lines 746-751: publishHUDIfNeeded throttles speed and clock state updates.
-//
-// Star-system selection and HUD:
-// - Lines 19-25: StarSystem lists all selectable destinations.
-// - Line 72: selectedStarSystem controls the starting destination.
-// - Line 74: simulationStartDate sets 2026-06-01 00:00:00 UTC.
-// - Line 84: simulationDateFormatter is cached instead of recreated on every HUD refresh.
-// - Line 114: the Picker builds the star-system dropdown.
-// - Line 134: the Slower button divides time acceleration by 10.
-// - Line 146: the Faster button multiplies time acceleration by 10 up to 1,000,000,000x.
-// - Lines 172-173: the speed and accelerated UTC clock HUD text.
-// - Lines 397 and 426: simulationTimeUpdateHandler sends throttled SceneKit time to SwiftUI.
+// Star-system selection and SwiftUI controls:
+// - Lines 19-25: StarSystem lists Solar System, Alpha Centauri, Barnard's Star, Sirius, and Epsilon Eridani.
+// - Line 39: simulationStartDate captures the real current time at launch or Reset.
+// - Line 40: selectedStarSystem controls which independent scene is active at launch.
+// - Line 49: StarfieldSceneView receives the current simulation epoch for ephemeris placement.
+// - Line 66: the star-system Picker builds the destination dropdown.
+// - Line 73: changing systems clears the previous lock and displayed camera speed.
+// - Line 86: the Slower button divides the current time speed by 10.
+// - Line 98: the Faster button multiplies time speed by 10 and caps it at 1_000_000_000.
+// - Line 108: Reset captures Date() so the clock and planet positions return to the actual current time.
+// - Line 124: the speed HUD converts AU/s into km/s for display.
+// - Line 125: the simulation-time HUD displays the continuously updated UTC clock.
+// - Line 152: objectNames(for:) selects the lock-menu contents for the active system.
+// - Line 176: formattedSimulationTime controls the clock display format.
+// - Line 184: formattedSpeed controls the speed number precision.
+// - Lines 352 and 377: simulationTickHandler passes real frame time back into SwiftUI.
+// - Line 637: the movement timer advances the simulation clock every display tick.
 //
 // Camera movement and lock behavior:
-// - Line 472: asymptoticApproachRatePerSecond controls WASD speed from nearest-surface distance.
-// - Line 473: scrollNudgeSeconds controls scroll-wheel travel.
-// - Line 474: markerClickStandoffMultiplier controls lock distance as a multiple of object radius.
-// - Line 475: minimumMarkerClickStandoff is the minimum lock distance for tiny bodies.
-// - Lines 771-772: adaptive speed reads current body positions through nodeRegistry.
-// - Lines 1001-1002: lock targeting uses cached navigation objects and nodes.
+// - Line 405: loadedMoonParentNames tracks fully loaded lazy moon systems.
+// - Lines 406-408: moonParentsBeingPreloaded, pendingMoonLoads, and currentSimulationElapsedSeconds manage lazy moon creation.
+// - Line 425: asymptoticApproachRatePerSecond controls WASD speed from nearest-object distance.
+// - Line 426: scrollNudgeSeconds controls how far each scroll-wheel nudge moves.
+// - Line 427: markerClickStandoffMultiplier controls lock-on distance as a multiple of object radius.
+// - Line 428: minimumMarkerClickStandoff is the minimum lock-on distance from tiny objects.
 //
 // Labels and markers:
-// - Line 483: planetMarkerScalePerDistance controls constant on-screen star and planet label size.
-// - Line 484: moonMarkerScalePerDistance controls the smaller moon label size.
-// - Line 793: updateDistanceMarkers performs cached position and scale updates.
-// - Line 1686: addDistanceMarker creates a lightweight textured SCNPlane label.
-// - Line 1694: textScale controls the label's base size relative to body radius.
-// - Line 1700: markerRoot.position controls the label offset above its body.
-// - Line 1729: markerImageCache retains one rendered bitmap per object name.
-// - Line 1731: markerImage(named:) controls label font size, weight, and padding.
+// - Line 436: planetMarkerScalePerDistance controls the constant on-screen size of star and planet names.
+// - Line 437: moonMarkerScalePerDistance controls the smaller constant on-screen size of moon names.
+// - Line 438: asteroidMarkerScreenRadiusPerDistance controls the tiny constant on-screen size of detailed asteroid markers.
+// - Line 768: updateDistanceMarkers handles visibility, screen-size compensation, and lock color.
+// - Lines 794-796: isMoon selects the moon or planet label-size factor.
+// - Lines 805-829: updateDetailedAsteroidMarkers keeps streamed asteroid markers constant in screen size.
+// - Line 2241: marker text scaling remains relative to the object's real radius.
 //
 // Smooth moon-system loading:
-// - Lines 453-455: loaded, preloading, and pending collections track lazy systems.
-// - Line 825: updateLoadedSatelliteSystems handles preload and unload thresholds.
-// - Line 837: satellitePreloadDistance starts queueing moons before they become visible.
-// - Line 843: rebuilding the registry after removal clears stale node references.
-// - Line 862: processNextPendingMoonLoad limits construction to one moon per frame.
-// - Lines 878-880: a new moon subtree is registered and positioned without recursive lookup.
-// - Line 888: updateSatelliteOrbitVisibility fades already-loaded systems into view.
+// - Line 832: updateLoadedSatelliteSystems starts early loading and delayed unloading.
+// - Lines 844-846: satellitePreloadDistance and satelliteUnloadDistance control lazy loading.
+// - Line 868: processNextPendingMoonLoad limits construction to one moon per frame.
+// - Line 892: updateSatelliteOrbitVisibility fades loaded moon systems and always keeps the legacy Moon ring hidden.
+//
+// Asteroid and Kuiper belt streaming:
+// - Lines 409-411: activeBeltSectorRoots, detail levels, and update time track only nearby sectors.
+// - Line 446: updateInterval controls how often camera-to-belt proximity is recalculated.
+// - Line 447: neighboringSectorCount controls how many sectors beside the camera are loaded.
+// - Lines 724-752: rendered detailed asteroids contribute to nearest-surface camera speed.
+// - Line 941: updateAsteroidBeltStreamingIfNeeded contains the proximity and sector-streaming logic.
+// - Line 972: detailLoadDistance decides when detailed asteroid sectors begin loading.
+// - Line 983: highDetailDistance decides when streamed asteroids switch to smoother geometry.
+// - Lines 1007-1013: obsolete sectors are removed immediately when no longer near the camera.
+// - Lines 1017-1026: at most one missing deterministic sector is created per streaming update.
+// - Lines 1028-1039: the distant point cloud hides after its detailed sectors are ready.
 //
 // World scale, camera, and animation:
-// - Line 1107: starfieldSideLength controls the skybox diameter basis.
-// - Line 1109: cameraSpawnPosition controls the starting camera position.
-// - Line 1110: kilometersPerAstronomicalUnit converts AU/s and kilometer data.
-// - Lines 1111-1114: moon visibility, fade, preload, and unload distances.
-// - Line 1115: moonOrbitSegmentCount controls lazy moon orbit-ring cost.
-// - Line 1116: minimumRenderedMoonRadius controls the smallest visible moon geometry.
-// - Line 1118: astronomicalUnitScale defines one simulation unit as one AU.
-// - Line 1119: sunRadius controls the Sun and placeholder-star radius.
-// - Line 1120: sunRotationDuration controls the Sun's rotation period.
-// - Lines 1287-1289: fieldOfView, zNear, and zFar control the camera lens and clipping.
-// - Line 1302: applySimulationTime updates orbit/spin nodes through the registry.
-// - Line 1343: moveSkySphere updates the cached skybox node directly.
-// - Line 1835: angle(for:duration:) converts elapsed seconds into precise rotation.
+// - Line 1252: starfieldSideLength controls the overall skybox diameter basis.
+// - Line 1254: cameraSpawnPosition controls the starting camera position.
+// - Line 1255: kilometersPerAstronomicalUnit converts AU/s and kilometer data into simulation units.
+// - Lines 1256-1259: moon visibility, fade, preload, and unload distances.
+// - Line 1260: moonOrbitSegmentCount controls lazy moon orbit-ring smoothness and cost.
+// - Line 1261: minimumRenderedMoonRadius controls the smallest rendered moon body.
+// - Line 1263: astronomicalUnitScale defines the AU-to-simulation-unit scale.
+// - Line 1264: sunRadius controls the Sun and placeholder-star radius.
+// - Line 1265: sunRotationDuration controls how quickly the Sun rotates.
+// - Lines 1521-1523: camera fieldOfView, zNear, and zFar control the lens and clipping.
 //
-// Scene destinations, skybox, and stars:
-// - Line 1151: coreNavigationObjects defines Solar System lock and adaptive-speed bodies.
-// - Line 1167: navigationObjects(using:) builds runtime navigation from cached nodes.
-// - Line 1199: objectNames(for:) controls each destination's side-menu entries.
-// - Line 1212: moonNames(for:) supplies staged satellite loading.
-// - Line 1347: makeScene(for:) creates the selected independent system scene.
-// - Line 1379: skyTexture(size:stars:) controls sky resolution and star count.
-// - Line 1407: addPlaceholderStarSystem is the extension point for accurate future systems.
+// Ephemeris cache, refresh, and placement:
+// - HorizonsEphemeris.swift lines 4-128: EphemerisSample, BodyEphemeris, and EphemerisState store JPL vector states.
+// - HorizonsEphemeris.swift lines 130-180: SolarSystemEphemerisCache stores routeVersion and invalidates stale route caches.
+// - HorizonsEphemeris.swift lines 198-226: state and scenePosition resolve absolute and center-relative body locations.
+// - HorizonsEphemeris.swift lines 228-261: trajectoryPositions down-samples full-orbit route samples, including Earth-relative Moon routes.
+// - HorizonsEphemeris.swift line 281: refreshInterval controls the 10-day automatic Horizons refresh cadence.
+// - HorizonsEphemeris.swift line 282: routeVersion forces a fresh API route cache when trajectory semantics change.
+// - HorizonsEphemeris.swift lines 284-286: stepHours, lookBackDays, and lookAheadYears control prediction cache density and range.
+// - HorizonsEphemeris.swift lines 296-306: bodyRequests lists Horizons body IDs, center IDs, full-orbit durations, and route sample steps.
+// - HorizonsEphemeris.swift lines 308-349: fetchCache fetches dense prediction samples and coarser full-orbit route samples.
+// - HorizonsEphemeris.swift lines 351-382: fetchSamples defines the Horizons VECTORS API parameters.
+// - HorizonsEphemeris.swift lines 384-412: parseSamples reads the CSV rows between $$SOE and $$EOE.
+// - HorizonsEphemeris.swift lines 432-442: cacheURL controls where the local ephemeris cache is stored.
+// - HorizonsEphemeris.swift lines 457-459: scenePosition maps Horizons ecliptic AU coordinates into SceneKit axes.
+// - project.pbxproj lines 399 and 430: ENABLE_OUTGOING_NETWORK_CONNECTIONS grants sandboxed JPL API access.
+//
+// Time and orbital placement:
+// - Line 1536: applySimulationTime places bodies from cached Horizons ephemerides without restoring legacy planet orbits.
+// - Line 1540: hideLegacySolarSystemOrbitRings prevents the old circular guides from reappearing.
+// - Line 1566: the Moon ephemeris orbit anchor follows Earth's current Horizons position without inheriting Earth spin.
+// - Line 1597: updateEphemerisTrajectories creates sampled real-route guide lines for planets and the Moon.
+// - Lines 1618-1635: the Moon guide line is generated from Moon samples relative to Earth.
+// - Lines 1640-1661: upsertTrajectoryNode replaces stale trajectory geometry after a Horizons cache refresh.
+// - Line 2038: addPlanet creates the planet transform scaffold without any legacy circular orbit ring.
+// - Line 2185: trajectoryGeometry builds line geometry from cached ephemeris route samples.
+//
+// Belt definitions and deterministic generation:
+// - Line 1266: asteroidMarkerRadiusFraction controls the marker's authored size relative to an asteroid.
+// - Lines 1277-1294: BeltDefinition lists every adjustable generation property.
+// - Lines 1297-1328: beltDefinitions controls the main belt and Kuiper belt ranges, density, sector count, detail distances, rendered sizes, seeds, and colors.
+// - Line 1330: DeterministicRandom is the repeatable generator; changing a belt seed changes its arrangement.
+// - Line 1751: addMinorBodyBelts adds one distant point-cloud node per belt.
+// - Line 1763: setDistantBeltVisible swaps the point cloud with detailed sectors.
+// - Line 1776: distantBeltGeometryCache prevents rebuilding the thousands of distant points after Reset.
+// - Line 1778: distantBeltGeometry generates the single-draw far representation.
+// - Line 1823: makeDetailedAsteroidSector regenerates nearby unlabeled asteroids from sector seeds.
+// - Line 1895: setDetailedAsteroidGeometry switches loaded sectors between low and high detail.
+// - Line 1912: detailedAsteroidReferences exposes active bodies and markers without scene-tree searches.
+// - Line 1930: makeAsteroidVisualMarker creates the tiny unlabeled white marker.
+// - Line 1948: lowDetailAsteroidGeometries uses 5 sphere segments.
+// - Line 1949: highDetailAsteroidGeometries uses 14 sphere segments.
 //
 // Sun and lighting:
-// - Lines 1427-1428: placeholder-star light falloff.
-// - Lines 1452-1454: Solar System Sun intensity and light falloff.
+// - Lines 1944-1945: placeholder-star attenuation distances control light falloff.
+// - Lines 1969-1971: Sun intensity and attenuation distances control Solar System lighting.
 //
 // Orbits and planet data:
-// - Line 1234: satelliteMoons starts the editable real-scale moon data table.
-// - Lines 1506-1539: full-system loading, single-moon loading, removal, and moon construction.
-// - Line 1560: moonGeometry.segmentCount controls moon sphere smoothness.
-// - Line 1575: addOrbitRing's default segment count controls planet-ring smoothness.
-// - Line 1671: sharedMoonSurfaceMaterial controls the cached moon material and 512px texture.
-// - Lines 1795-1803: planet entries control real sizes, distances, tilts, and periods.
-// - Line 1822: au(_:) converts moon kilometers into simulation AU.
-// - Line 1829: days(_:) converts moon periods into seconds.
-// - Line 1932: the Moon texture case controls procedural crater details.
+// - Line 1468: satelliteMoons starts the editable real-scale moon data table.
+// - Lines 2136-2137: minimumRenderedMoonRadius and moonGeometry.segmentCount control moon rendering.
+// - Lines 2345-2352: planet entries control fallback real-scale sizes, distances, tilts, and periods.
+// - Line 2374: au(_:) converts moon kilometer measurements into simulation AU.
+// - Line 2381: days(_:) converts moon periods from days into seconds.
 //
-// Texture caches:
-// - Line 1878: bodyTextureCache retains generated Sun, planet, and moon textures across Reset.
-// - Line 1880: bodyTexture(named:size:) controls body texture generation and cache keys.
-// - Line 2106: skyTextureCache retains the expensive generated star field.
-// - Line 2108: skyTexture(size:stars:) controls sky cache keys and platform rendering.
+// Materials, skybox, and stars:
+// - Line 1722: skyTexture(size:stars:) controls sky texture resolution and star count.
+// - Line 2262: sharedMoonSurfaceMaterial controls the cached moon texture and resolution.
+// - Line 2473: the Moon texture case controls generated cratered lunar details.
+// - Line 2644: skyTexture forwards the star count and hue shift to the renderer.
