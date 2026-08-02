@@ -9,6 +9,9 @@ import Testing
 import Foundation
 import SceneKit
 import simd
+#if canImport(AppKit)
+import AppKit
+#endif
 @testable import Solar_System_Model
 
 struct Solar_System_ModelTests {
@@ -212,6 +215,409 @@ struct Solar_System_ModelTests {
                 recursively: true
             ) != nil)
         }
+    }
+
+    @Test @MainActor func distantAsteroidBeltsPreserveTheirProjectedDensity() throws {
+        let scene = StarfieldSceneFactory.makeScene(for: .solarSystem)
+        for definition in StarfieldSceneFactory.beltDefinitions {
+            let node = try #require(scene.rootNode.childNode(
+                withName: "\(definition.id) Distant Point Cloud",
+                recursively: true
+            ))
+            let element = try #require(node.geometry?.elements.first)
+            #expect(element.pointSize > 0)
+            #expect(element.minimumPointScreenSpaceRadius == 1)
+            #expect(element.maximumPointScreenSpaceRadius == 1)
+
+            let nearbyAppearance = StarfieldSceneFactory.distantBeltAppearance(
+                for: definition,
+                cameraDistance: definition.outerRadius
+            )
+            let twiceAsFarAppearance = StarfieldSceneFactory.distantBeltAppearance(
+                for: definition,
+                cameraDistance: definition.outerRadius * 2
+            )
+            let veryFarAppearance = StarfieldSceneFactory.distantBeltAppearance(
+                for: definition,
+                cameraDistance: definition.outerRadius * 100
+            )
+            #expect(nearbyAppearance.pointCount == definition.distantPointCount)
+            #expect(nearbyAppearance.opacity == 1)
+            #expect(abs(twiceAsFarAppearance.pointCount * 4 - definition.distantPointCount) <= 3)
+            #expect(veryFarAppearance.pointCount >= definition.distantPointCount / 10)
+            #expect(veryFarAppearance.opacity < 0.1)
+        }
+    }
+
+    @Test @MainActor func replayMoonTrackUsesTheHistoricalSPICEState() throws {
+        for store in [
+            MissionReplayStores.voyager1,
+            MissionReplayStores.voyager2,
+            MissionReplayStores.marsCuriosity,
+            MissionReplayStores.cassiniHuygens,
+        ] {
+            let date = store.missionStartDate
+            let moonPosition = try #require(store.scenePosition(
+                for: "Moon",
+                date: date,
+                relativeTo: "Earth"
+            ))
+            let ring = store.orbitRingPositions(
+                for: "Moon",
+                relativeTo: "Earth",
+                date: date,
+                sampleCount: 2_048
+            )
+            #expect(ring.count == 2_049)
+            let nearestVertexDistance = ring.map { vertex in
+                let offset = SIMD3<Double>(
+                    Double(vertex.x - moonPosition.x),
+                    Double(vertex.y - moonPosition.y),
+                    Double(vertex.z - moonPosition.z)
+                )
+                return simd_length(offset)
+            }.min() ?? .infinity
+            #expect(nearestVertexDistance < 0.000_01)
+        }
+    }
+
+    @Test @MainActor func unlockingSaturnRestoresItsWhiteNameTag() throws {
+        #if canImport(AppKit)
+        let scene = StarfieldSceneFactory.makeScene(for: .solarSystem)
+        let camera = StarfieldSceneFactory.makeCameraNode()
+        scene.rootNode.addChildNode(camera)
+        let view = InteractiveSCNView_macOS(frame: .zero, options: nil)
+        view.scene = scene
+        view.navigationCamera = camera
+
+        let marker = try #require(scene.rootNode.childNode(
+            withName: "Saturn Distance Marker",
+            recursively: true
+        ))
+        let material = try #require(marker.childNodes.first?.geometry?.firstMaterial)
+
+        view.setLockedObjectName("Saturn")
+        let lockedColor = try #require(
+            (material.emission.contents as? NSColor)?.usingColorSpace(.deviceRGB)
+        )
+        #expect(lockedColor.redComponent > 0.9)
+        #expect(lockedColor.greenComponent < 0.2)
+
+        view.setLockedObjectName(nil)
+        let unlockedColor = try #require(
+            (material.emission.contents as? NSColor)?.usingColorSpace(.deviceRGB)
+        )
+        #expect(unlockedColor.redComponent > 0.99)
+        #expect(unlockedColor.greenComponent > 0.99)
+        #expect(unlockedColor.blueComponent > 0.99)
+        #endif
+    }
+
+    @Test @MainActor func initialCameraAnglesAimAtEarth() throws {
+        let scene = StarfieldSceneFactory.makeScene(for: .solarSystem)
+        let earth = try #require(scene.rootNode.childNode(
+            withName: "Earth",
+            recursively: true
+        ))
+        earth.position = SCNVector3(0.72, -0.04, -0.69)
+        let cameraPosition = StarfieldSceneFactory.cameraSpawnPosition
+        let angles = try #require(StarfieldSceneFactory.earthFacingCameraAngles(
+            in: scene,
+            from: cameraPosition
+        ))
+
+        let expected = simd_normalize(SIMD3<Double>(
+            Double(earth.worldPosition.x - cameraPosition.x),
+            Double(earth.worldPosition.y - cameraPosition.y),
+            Double(earth.worldPosition.z - cameraPosition.z)
+        ))
+        let reconstructedForward = SIMD3<Double>(
+            -sin(Double(angles.y)) * cos(Double(angles.x)),
+            sin(Double(angles.x)),
+            -cos(Double(angles.y)) * cos(Double(angles.x))
+        )
+        #expect(simd_dot(expected, reconstructedForward) > 0.999_999)
+    }
+
+    @Test @MainActor func cataloguedSystemsContainTheirConfirmedArchitecture() throws {
+        let expectedObjects: [StarSystem: Set<String>] = [
+            .alphaCentauri: ["Alpha Centauri A", "Alpha Centauri B", "Proxima Centauri", "Proxima Centauri d", "Proxima Centauri b"],
+            .barnardsStar: ["Barnard's Star", "Barnard d", "Barnard b", "Barnard c", "Barnard e"],
+            .sirius: ["Sirius A", "Sirius B"],
+            .epsilonEridani: ["Epsilon Eridani", "Epsilon Eridani b"],
+        ]
+
+        for (starSystem, expectedNames) in expectedObjects {
+            let scene = StarfieldSceneFactory.makeScene(for: starSystem)
+            let definition = try #require(StarfieldSceneFactory.cataloguedSystem(for: starSystem))
+            #expect(scene.rootNode.childNode(withName: definition.rootName, recursively: true) != nil)
+            #expect(Set(StarfieldSceneFactory.objectNames(for: starSystem)) == expectedNames)
+            #expect(Set(StarfieldSceneFactory.navigationObjects(in: scene).map(\.nodeName)) == expectedNames)
+
+            for star in definition.stars {
+                #expect(scene.rootNode.childNode(withName: star.name, recursively: true) != nil)
+                if star.orbit != nil {
+                    #expect(scene.rootNode.childNode(withName: "\(star.name) Orbit Ring", recursively: true) != nil)
+                }
+            }
+            for planet in definition.planets {
+                #expect(scene.rootNode.childNode(withName: planet.name, recursively: true) != nil)
+                #expect(scene.rootNode.childNode(withName: "\(planet.name) Orbit Ring", recursively: true) != nil)
+                #expect(scene.rootNode.childNode(withName: "\(planet.name) Distance Marker", recursively: true) != nil)
+            }
+        }
+
+        let alphaNames = expectedObjects[.alphaCentauri]!
+        #expect(!alphaNames.contains("Proxima Centauri c"))
+        #expect(!alphaNames.contains("Alpha Centauri A b"))
+    }
+
+    @Test @MainActor func cataloguedSystemsUseAuditedOrbitalSolutions() throws {
+        let alpha = try #require(StarfieldSceneFactory.cataloguedSystem(for: .alphaCentauri))
+        let alphaA = try #require(alpha.stars.first { $0.name == "Alpha Centauri A" })
+        let proxima = try #require(alpha.stars.first { $0.name == "Proxima Centauri" })
+        #expect(abs(alphaA.radius / StarfieldSceneFactory.solarRadiusAU - 1.2175) < 0.000_01)
+        #expect(abs(try #require(alphaA.orbit).eccentricity - 0.51947) < 0.000_001)
+        #expect(abs(try #require(proxima.orbit).semiMajorAxis - 8_200) < 0.001)
+        #expect(abs(try #require(proxima.orbit).eccentricity - 0.497) < 0.000_001)
+
+        let sirius = try #require(StarfieldSceneFactory.cataloguedSystem(for: .sirius))
+        let siriusB = try #require(sirius.stars.first { $0.name == "Sirius B" })
+        #expect(abs(siriusB.radius / StarfieldSceneFactory.solarRadiusAU - 0.008098) < 0.000_000_1)
+        #expect(abs(siriusB.luminosityScale - 0.02448) < 0.000_001)
+        #expect(abs(try #require(siriusB.orbit).eccentricity - 0.59142) < 0.000_001)
+
+        let epsilon = try #require(StarfieldSceneFactory.cataloguedSystem(for: .epsilonEridani))
+        let epsilonStar = try #require(epsilon.stars.first)
+        let epsilonB = try #require(epsilon.planets.first)
+        #expect(abs(epsilonStar.radius / StarfieldSceneFactory.solarRadiusAU - 0.735) < 0.000_01)
+        #expect(abs(epsilonB.orbit.eccentricity - 0.06) < 0.000_001)
+        #expect(abs(epsilonB.orbit.inclination - .pi * 40 / 180) < 0.000_001)
+        #expect(abs(epsilonB.orbit.longitudeOfAscendingNode - .pi * 186 / 180) < 0.000_001)
+    }
+
+    @Test @MainActor func cataloguedPlanetsFollowTheirOneRenderedOrbitRing() throws {
+        let startDate = Date(timeIntervalSince1970: 1_800_000_000)
+        for starSystem in [StarSystem.alphaCentauri, .barnardsStar, .epsilonEridani] {
+            let scene = StarfieldSceneFactory.makeScene(for: starSystem)
+            let definition = try #require(StarfieldSceneFactory.cataloguedSystem(for: starSystem))
+            StarfieldSceneFactory.applySimulationTime(
+                0,
+                simulationDate: startDate,
+                simulationMode: .regular,
+                to: scene
+            )
+            for planet in definition.planets {
+                let node = try #require(scene.rootNode.childNode(withName: planet.name, recursively: true))
+                let expected = planet.orbit.position(at: startDate)
+                #expect(simd_distance(
+                    SIMD3(Float(node.position.x), Float(node.position.y), Float(node.position.z)),
+                    SIMD3(Float(expected.x), Float(expected.y), Float(expected.z))
+                ) < 0.000_001)
+                let ringCount = node.parent?.childNodes.filter {
+                    $0.name == "\(planet.name) Orbit Ring"
+                }.count
+                #expect(ringCount == 1)
+            }
+        }
+    }
+
+    @Test @MainActor func epsilonEridaniDebrisBeltsAndCatalogCameraAreAvailable() throws {
+        let scene = StarfieldSceneFactory.makeScene(for: .epsilonEridani)
+        let definition = try #require(StarfieldSceneFactory.cataloguedSystem(for: .epsilonEridani))
+        #expect(definition.belts.count == 3)
+        for belt in definition.belts {
+            #expect(scene.rootNode.childNode(withName: "\(belt.id) Rotation Root", recursively: true) != nil)
+        }
+
+        let angles = try #require(StarfieldSceneFactory.spawnFacingCameraAngles(
+            in: scene,
+            starSystem: .epsilonEridani,
+            from: StarfieldSceneFactory.cameraSpawnPosition
+        ))
+        #expect(angles.x.isFinite)
+        #expect(angles.y.isFinite)
+        #expect(StarfieldSceneFactory.maximumCataloguedSystemRenderDistance >= 30_000)
+    }
+
+    @Test @MainActor func proximaNeighborhoodUsesAStableFloatingOrigin() throws {
+        let scene = StarfieldSceneFactory.makeScene(for: .alphaCentauri)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        StarfieldSceneFactory.applySimulationTime(
+            0,
+            simulationDate: date,
+            simulationMode: .regular,
+            to: scene
+        )
+        let proxima = try #require(scene.rootNode.childNode(
+            withName: "Proxima Centauri",
+            recursively: true
+        ))
+        let proximaAnchor = try #require(proxima.parent)
+        let originalPosition = proximaAnchor.position
+        #expect(simd_length(SIMD3<Double>(
+            Double(originalPosition.x),
+            Double(originalPosition.y),
+            Double(originalPosition.z)
+        )) > 4_000)
+
+        StarfieldSceneFactory.rebaseCataloguedSystem(
+            .alphaCentauri,
+            in: scene,
+            by: originalPosition
+        )
+        StarfieldSceneFactory.applySimulationTime(
+            0,
+            simulationDate: date,
+            simulationMode: .regular,
+            to: scene
+        )
+
+        let rebasedDistance = simd_length(SIMD3<Double>(
+            Double(proximaAnchor.position.x),
+            Double(proximaAnchor.position.y),
+            Double(proximaAnchor.position.z)
+        ))
+        #expect(rebasedDistance < 0.002)
+        let planet = try #require(scene.rootNode.childNode(
+            withName: "Proxima Centauri b",
+            recursively: true
+        ))
+        let definition = try #require(
+            StarfieldSceneFactory.cataloguedSystem(for: .alphaCentauri)?
+                .planets.first(where: { $0.name == "Proxima Centauri b" })
+        )
+        let expectedLocalPosition = definition.orbit.position(at: date)
+        #expect(simd_distance(
+            SIMD3<Double>(Double(planet.position.x), Double(planet.position.y), Double(planet.position.z)),
+            SIMD3<Double>(Double(expectedLocalPosition.x), Double(expectedLocalPosition.y), Double(expectedLocalPosition.z))
+        ) < 0.000_000_1)
+        #expect(StarfieldSceneFactory.maximumNavigationDistance(for: .alphaCentauri) == 30_000)
+        #expect(StarfieldSceneFactory.maximumNavigationDistance(for: .epsilonEridani) == 500)
+    }
+
+    @Test @MainActor func stellarSpinDoesNotRotateEpsilonEridaniPlanetaryFrame() throws {
+        let scene = StarfieldSceneFactory.makeScene(for: .epsilonEridani)
+        let star = try #require(scene.rootNode.childNode(
+            withName: "Epsilon Eridani",
+            recursively: true
+        ))
+        let planet = try #require(scene.rootNode.childNode(
+            withName: "Epsilon Eridani b",
+            recursively: true
+        ))
+        let ring = try #require(scene.rootNode.childNode(
+            withName: "Epsilon Eridani b Orbit Ring",
+            recursively: true
+        ))
+        #expect(planet.parent === ring.parent)
+        #expect(star.parent === ring.parent)
+
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        StarfieldSceneFactory.applySimulationTime(
+            5 * 86_400,
+            simulationDate: date,
+            simulationMode: .regular,
+            to: scene
+        )
+        #expect(abs(star.eulerAngles.y) > 0.01)
+        #expect(abs(ring.eulerAngles.x) < 0.000_001)
+        #expect(abs(ring.eulerAngles.y) < 0.000_001)
+        #expect(abs(ring.eulerAngles.z) < 0.000_001)
+        #expect(abs(ring.parent?.eulerAngles.y ?? 1) < 0.000_001)
+        let definition = try #require(
+            StarfieldSceneFactory.cataloguedSystem(for: .epsilonEridani)?
+                .planets.first
+        )
+        let expected = definition.orbit.position(at: date)
+        #expect(simd_distance(
+            SIMD3<Double>(Double(planet.position.x), Double(planet.position.y), Double(planet.position.z)),
+            SIMD3<Double>(Double(expected.x), Double(expected.y), Double(expected.z))
+        ) < 0.000_000_1)
+    }
+
+    @Test @MainActor func epsilonEridaniUsesMeasuredPlanetAndDebrisPlanes() throws {
+        let system = try #require(
+            StarfieldSceneFactory.cataloguedSystem(for: .epsilonEridani)
+        )
+        let planet = try #require(system.planets.first)
+        #expect(abs(planet.orbit.eccentricity - 0.06) < 0.000_001)
+        #expect(abs(planet.orbit.periodDays - 2_680) < 0.000_001)
+        #expect(abs(planet.orbit.inclination - 40 * .pi / 180) < 0.000_001)
+        #expect(abs(planet.orbit.longitudeOfAscendingNode - 186 * .pi / 180) < 0.000_001)
+
+        #expect(system.belts.count == 3)
+        for belt in system.belts {
+            #expect(abs(belt.inclination - 33.7 * .pi / 180) < 0.000_001)
+            #expect(abs(belt.longitudeOfAscendingNode - -1.1 * .pi / 180) < 0.000_001)
+        }
+        let outer = try #require(system.belts.last)
+        #expect(abs(outer.innerRadius - 64.35) < 0.000_001)
+        #expect(abs(outer.outerRadius - 74.85) < 0.000_001)
+
+        let scene = StarfieldSceneFactory.makeScene(for: .epsilonEridani)
+        let plane = try #require(scene.rootNode.childNode(
+            withName: "Epsilon Eridani Outer Comet Ring Orbital Plane",
+            recursively: true
+        ))
+        let spinner = try #require(scene.rootNode.childNode(
+            withName: "Epsilon Eridani Outer Comet Ring Rotation Root",
+            recursively: true
+        ))
+        #expect(spinner.parent === plane)
+        #expect(abs(plane.simdTransform.columns.1.y - cos(Float(33.7 * .pi / 180))) < 0.000_001)
+
+        let rebase = SCNVector3(40, -3, 12)
+        StarfieldSceneFactory.rebaseCataloguedSystem(
+            .epsilonEridani,
+            in: scene,
+            by: rebase
+        )
+        StarfieldSceneFactory.applySimulationTime(
+            86_400,
+            simulationDate: Date(timeIntervalSince1970: 1_800_000_000),
+            simulationMode: .regular,
+            to: scene
+        )
+        #expect(simd_distance(
+            plane.simdPosition,
+            SIMD3<Float>(Float(-rebase.x), Float(-rebase.y), Float(-rebase.z))
+        ) < 0.000_001)
+        #expect(simd_length(spinner.simdPosition) < 0.000_001)
+    }
+
+    @Test @MainActor func cataloguedBeltsUseLogicalZoomDistanceAfterRebasing() throws {
+        let directScene = StarfieldSceneFactory.makeScene(for: .epsilonEridani)
+        let rebasedScene = StarfieldSceneFactory.makeScene(for: .epsilonEridani)
+        let cameraPosition = SCNVector3(180, 0, 0)
+        StarfieldSceneFactory.updateCataloguedBeltAppearance(
+            for: .epsilonEridani,
+            cameraPosition: cameraPosition,
+            in: directScene
+        )
+        StarfieldSceneFactory.rebaseCataloguedSystem(
+            .epsilonEridani,
+            in: rebasedScene,
+            by: cameraPosition
+        )
+        StarfieldSceneFactory.updateCataloguedBeltAppearance(
+            for: .epsilonEridani,
+            cameraPosition: SCNVector3Zero,
+            in: rebasedScene
+        )
+
+        let beltName = "Epsilon Eridani Outer Comet Ring Distant Point Cloud"
+        let directBelt = try #require(directScene.rootNode.childNode(
+            withName: beltName,
+            recursively: true
+        ))
+        let rebasedBelt = try #require(rebasedScene.rootNode.childNode(
+            withName: beltName,
+            recursively: true
+        ))
+        #expect(directBelt.geometry?.elements.first?.primitiveRange.length ==
+            rebasedBelt.geometry?.elements.first?.primitiveRange.length)
+        #expect(abs(directBelt.opacity - rebasedBelt.opacity) < 0.000_001)
     }
 
 }

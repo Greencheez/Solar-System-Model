@@ -1,0 +1,27 @@
+{
+  "generatedAsset": {
+    "path": "Solar System Model/Textures/Sky/NASADeepStarMap2020_8K.jpg",
+    "sha256": "ea0b4d75af229b052fc8aee3a823be4a0f6b1e2f01c8fd2e8d26c85aedbe8ced",
+    "dimensions": "8192x4096",
+    "colorProfile": "sRGB IEC61966-2.1",
+    "format": "JPEG",
+    "quality": 92
+  },
+  "source": {
+    "name": "Deep Star Maps 2020 - celestial coordinates",
+    "publisher": "NASA/Goddard Space Flight Center Scientific Visualization Studio",
+    "url": "https://svs.gsfc.nasa.gov/vis/a000000/a004800/a004851/starmap_2020_8k.exr",
+    "informationURL": "https://svs.gsfc.nasa.gov/4851/",
+    "sha256": "dc6c4f413e85707a29a25a9451148154554ecca2c996f84fa8f47b65ef9ff7c4",
+    "dimensions": "8192x4096",
+    "format": "OpenEXR half-float",
+    "frame": "ICRF/J2000 geocentric right ascension and declination",
+    "projection": "Plate carree",
+    "orientation": "Centered at 0h right ascension; right ascension increases left"
+  },
+  "processing": {
+    "tool": "macOS sips",
+    "operation": "Convert linear OpenEXR master to an embedded standard sRGB JPEG at quality 92 without resizing or cropping"
+  },
+  "credit": "NASA/Goddard Space Flight Center Scientific Visualization Studio. Gaia DR2: ESA/Gaia/DPAC."
+}

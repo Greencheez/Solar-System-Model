@@ -160,6 +160,40 @@ final class MissionReplayEphemerisStore {
         )
     }
 
+    func orbitRingPositions(
+        for bodyName: String,
+        relativeTo centerBodyName: String,
+        date: Date,
+        sampleCount: Int
+    ) -> [SCNVector3] {
+        guard
+            let bodyState = bodies[bodyName]?.state(at: date),
+            let centerState = bodies[centerBodyName]?.state(at: date),
+            let gravitationalParameter = Self.gravitationalParameterAU3PerDay2(
+                for: centerBodyName
+            )
+        else { return [] }
+
+        let relativeState = EphemerisSample(
+            julianDayTDB: date.timeIntervalSince1970 / 86_400.0 + 2_440_587.5,
+            calendarDateTDB: "",
+            positionAU: bodyState.positionAU - centerState.positionAU,
+            velocityAUPerDay: bodyState.velocityAUPerDay - centerState.velocityAUPerDay
+        )
+        guard let orbit = PredictedOrbit(
+            sample: relativeState,
+            gravitationalParameterAU3PerDay2: gravitationalParameter
+        ) else { return [] }
+
+        return orbit.ringPositions(sampleCount: sampleCount).map { position in
+            SCNVector3(
+                CGFloat(position.x),
+                CGFloat(position.z),
+                CGFloat(position.y)
+            )
+        }
+    }
+
     func trajectoryPositions() -> [SCNVector3] {
         bodies[spacecraftName]?.samples.map {
             Self.scenePosition(fromEclipticAU: $0.positionAU)
@@ -179,6 +213,22 @@ final class MissionReplayEphemerisStore {
 
     private static func scenePosition(fromEclipticAU position: SIMD3<Double>) -> SCNVector3 {
         SCNVector3(CGFloat(position.x), CGFloat(position.z), CGFloat(position.y))
+    }
+
+    private static func gravitationalParameterAU3PerDay2(
+        for centerBodyName: String
+    ) -> Double? {
+        // Replay packs currently need an osculating Earth-relative guide for
+        // the Moon. Keep the conversion beside the SPICE state conversion so
+        // future replay bodies can add their central-body GM in one place.
+        let gmKilometers3PerSecond2: Double
+        switch centerBodyName {
+        case "Earth": gmKilometers3PerSecond2 = 398_600.435507
+        default: return nil
+        }
+        let kilometersPerAU = 149_597_870.7
+        return gmKilometers3PerSecond2 * 86_400 * 86_400 /
+            (kilometersPerAU * kilometersPerAU * kilometersPerAU)
     }
 
     private static func loadPack(
