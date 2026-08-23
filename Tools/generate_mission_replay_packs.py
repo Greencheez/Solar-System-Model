@@ -21,19 +21,6 @@ import spiceypy as spice
 AU_KM = 149_597_870.7
 DAY_SECONDS = 86_400.0
 
-CELESTIAL_OBJECTS = (
-    ("Mercury", 199),
-    ("Venus", 299),
-    ("Earth", 399),
-    ("Moon", 301),
-    ("Mars", 4),
-    ("Jupiter", 5),
-    ("Saturn", 6),
-    ("Uranus", 7),
-    ("Neptune", 8),
-)
-
-
 @dataclass(frozen=True)
 class Mission:
     key: str
@@ -171,7 +158,10 @@ def write_pack(mission: Mission, kernel_dir: Path, output_dir: Path) -> Path:
     )
     start_et = float(coverage[0])
     stop_et = spice.str2et(mission.stop_utc)
-    objects = ((mission.spacecraft_name, mission.spacecraft_id),) + CELESTIAL_OBJECTS
+    # Celestial states live in SolarSystemDE442.bin and are shared by live
+    # mode and every replay. Keeping mission packs spacecraft-only prevents
+    # two slightly different ephemerides from competing for the same body.
+    objects = ((mission.spacecraft_name, mission.spacecraft_id),)
     output = output_dir / mission.output_name
     output.parent.mkdir(parents=True, exist_ok=True)
 

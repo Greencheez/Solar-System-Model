@@ -38,4 +38,7 @@ Last audited: 2026-08-02.
 - The two unresolved warm Epsilon Eridani debris components are illustrative
   radial zones. Their plane is aligned with the measured outer disk; the outer
   belt's radius, width, inclination, and node are measured values.
-- Colors are visualization choices rather than measured surface textures.
+- Surface maps for unresolved planets are deterministic generated predictions
+  based on the adopted class, temperature, mass, and visualization colour.
+  They are not observations. Extra-solar star maps are colour-matched variants
+  derived from the bundled solar surface rather than resolved stellar images.

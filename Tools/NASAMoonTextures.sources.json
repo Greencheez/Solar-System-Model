@@ -1,0 +1,28 @@
+{
+  "source": {
+    "name": "NASA 3D Resources",
+    "publisher": "National Aeronautics and Space Administration",
+    "informationURL": "https://science.nasa.gov/3d-resources/",
+    "repositoryURL": "https://github.com/nasa/NASA-3D-Resources",
+    "repositoryCommit": "11ebb4ee043715aefbba6aeec8a61746fad67fa7",
+    "usageGuidelinesURL": "https://www.nasa.gov/nasa-brand-center/images-and-media/"
+  },
+  "processing": {
+    "operation": "None; original repository JPEGs are bundled unchanged"
+  },
+  "assets": [
+    { "body": "Phobos", "file": "Mars - Phobos.jpg", "dimensions": "1440x720", "sha256": "8ec807b353eb28f44b5aa24b8a887935ee5563f5b63bde2430a9988220f71463" },
+    { "body": "Deimos", "file": "Mars - Deimos.jpg", "dimensions": "1440x720", "sha256": "204e89cc7dc128e9fa6ae5f14cc23dc7917a4a8ccab9feff1a9544d22b354dce" },
+    { "body": "Io", "file": "Jupiter - Io (A).jpg", "dimensions": "1440x720", "sha256": "fdd79a58331864ec1f93035b3ebb92767b01715d2ce75d5b73cf8537b6af3382" },
+    { "body": "Europa", "file": "Jupiter - Europa.jpg", "dimensions": "1440x720", "sha256": "50d01ca5c01352d1c507bb17fefd1c46ba11260305656250062c6cdac89c8ebf" },
+    { "body": "Ganymede", "file": "Jupiter - Ganymede.jpg", "dimensions": "1440x720", "sha256": "1aa9d5a6f20e72230c13ce3d78592fc056e22f1e1ee39ea7acfa7e08d09fe173" },
+    { "body": "Callisto", "file": "Jupiter - Callisto.jpg", "dimensions": "1440x720", "sha256": "b9f4fa5db94debabd12814853fd132db3449889646a490b6f95a897b2c47b121" },
+    { "body": "Mimas", "file": "Saturn - Mimas.jpg", "dimensions": "1440x720", "sha256": "0836f8f98719dc1cb1ccc58b23d5f3e50cc3ba01d1a7f0535b4f7d11695a378b" },
+    { "body": "Enceladus", "file": "Saturn - Enceladus.jpg", "dimensions": "1440x720", "sha256": "4e16d38b98b788468e4f005b56d04282ccfe2f086eebfb1c0e5d20d8fd65ebef" },
+    { "body": "Tethys", "file": "Saturn - Tethys.jpg", "dimensions": "1440x720", "sha256": "84f70e3fe6fa48661df4d973f78a540771e629ebbc68e032539d2e28e1d8eea1" },
+    { "body": "Dione", "file": "Saturn - Dione.jpg", "dimensions": "1440x720", "sha256": "c55d228900524557b6aff323f4b9391fc9816433e213a24ccf348c9b4291f89e" },
+    { "body": "Rhea", "file": "Saturn - Rhea.jpg", "dimensions": "1440x720", "sha256": "487f642639a3a4b2e8e21c2aaf9dc5cd010e5e4a91d2e6b6ff61aff97bc157ac" },
+    { "body": "Titan", "file": "Saturn - Titan.jpg", "dimensions": "720x360", "sha256": "a213516e3ccbe46bfbdb576963859c82c75799612ccab775ec3cf24b451feca0" },
+    { "body": "Iapetus", "file": "Saturn - Iapetus.jpg", "dimensions": "1440x720", "sha256": "9acb66830defdeffcf7938976c737d772600d9bc808e8cf45829690e8d1c7405" }
+  ]
+}

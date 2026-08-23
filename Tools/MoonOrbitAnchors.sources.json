@@ -1,0 +1,9 @@
+{
+  "asset": "MoonOrbitAnchors.bin",
+  "asset_sha256": "f43c5ff360e2f94d616672a5333bc5e4687e585abafef6e4f3cb3041934a6e75",
+  "epoch_utc": "2000-01-01T00:00:00Z",
+  "frame": "Ecliptic ICRF/J2000",
+  "source": "JPL Horizons vector ephemerides",
+  "source_url": "https://ssd.jpl.nasa.gov/horizons/",
+  "runtime_use": "Initial osculating state for the lightweight two-body moon fallback model"
+}

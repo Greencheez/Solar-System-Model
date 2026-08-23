@@ -1,0 +1,17 @@
+NASA Moon Texture Maps
+
+Source: NASA 3D Resources
+https://science.nasa.gov/3d-resources/
+https://github.com/nasa/NASA-3D-Resources
+
+The included Phobos, Deimos, Io, Europa, Ganymede, Callisto, Mimas,
+Enceladus, Tethys, Dione, Rhea, Titan, and Iapetus JPEG maps were downloaded
+unchanged from NASA's official NASA-3D-Resources repository at commit:
+11ebb4ee043715aefbba6aeec8a61746fad67fa7
+
+NASA states that the 3D Resources assets are free to download and use. Use of
+NASA imagery remains subject to NASA's Images and Media Usage Guidelines:
+https://www.nasa.gov/nasa-brand-center/images-and-media/
+
+NASA does not endorse this application. No NASA identifiers, logos, or
+insignia are used as application branding.

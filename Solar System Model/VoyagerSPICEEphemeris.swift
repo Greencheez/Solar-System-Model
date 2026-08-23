@@ -58,9 +58,112 @@ final class MissionReplayEphemerisStore {
                 h10 * durationDays * first.velocityAUPerDay +
                 h01 * second.positionAU +
                 h11 * durationDays * second.velocityAUPerDay
-            let velocity = first.velocityAUPerDay +
-                (second.velocityAUPerDay - first.velocityAUPerDay) * t
+            let dh00 = 6 * t2 - 6 * t
+            let dh10 = 3 * t2 - 4 * t + 1
+            let dh01 = -6 * t2 + 6 * t
+            let dh11 = 3 * t2 - 2 * t
+            let velocity =
+                (dh00 * first.positionAU + dh01 * second.positionAU) / durationDays +
+                dh10 * first.velocityAUPerDay +
+                dh11 * second.velocityAUPerDay
             return EphemerisState(positionAU: position, velocityAUPerDay: velocity)
+        }
+
+        /// Tessellates the same Hermite curve used by runtime placement. Long,
+        /// nearly straight cruise spans remain compact, while curved spans are
+        /// subdivided until both time spacing and geometric deviation are
+        /// small enough for a stable SceneKit polyline.
+        func renderSamples() -> [Sample] {
+            guard samples.count >= 2 else { return samples }
+            var result: [Sample] = [samples[0]]
+            result.reserveCapacity(samples.count * 2)
+            for index in 0..<(samples.count - 1) {
+                appendRenderSegment(
+                    first: samples[index],
+                    second: samples[index + 1],
+                    t0: 0,
+                    t1: 1,
+                    position0: samples[index].positionAU,
+                    position1: samples[index + 1].positionAU,
+                    depth: 0,
+                    to: &result
+                )
+            }
+            return result
+        }
+
+        private func appendRenderSegment(
+            first: Sample,
+            second: Sample,
+            t0: Double,
+            t1: Double,
+            position0: SIMD3<Double>,
+            position1: SIMD3<Double>,
+            depth: Int,
+            to result: inout [Sample]
+        ) {
+            let midpointT = (t0 + t1) / 2
+            let midpoint = interpolatedSample(first: first, second: second, t: midpointT)
+            let linearMidpoint = (position0 + position1) / 2
+            let chordLength = simd_distance(position0, position1)
+            let curveDeviation = simd_distance(midpoint.positionAU, linearMidpoint)
+            let spanSeconds = (second.unixSecondsUTC - first.unixSecondsUTC) * (t1 - t0)
+            let tolerance = max(chordLength * 0.000_1, 1e-10)
+            let needsSubdivision = spanSeconds > 21_600 || curveDeviation > tolerance
+
+            if needsSubdivision, depth < 10 {
+                appendRenderSegment(
+                    first: first,
+                    second: second,
+                    t0: t0,
+                    t1: midpointT,
+                    position0: position0,
+                    position1: midpoint.positionAU,
+                    depth: depth + 1,
+                    to: &result
+                )
+                appendRenderSegment(
+                    first: first,
+                    second: second,
+                    t0: midpointT,
+                    t1: t1,
+                    position0: midpoint.positionAU,
+                    position1: position1,
+                    depth: depth + 1,
+                    to: &result
+                )
+            } else {
+                result.append(interpolatedSample(first: first, second: second, t: t1))
+            }
+        }
+
+        private func interpolatedSample(first: Sample, second: Sample, t: Double) -> Sample {
+            let durationDays = (second.unixSecondsUTC - first.unixSecondsUTC) / 86_400
+            let t2 = t * t
+            let t3 = t2 * t
+            let h00 = 2 * t3 - 3 * t2 + 1
+            let h10 = t3 - 2 * t2 + t
+            let h01 = -2 * t3 + 3 * t2
+            let h11 = t3 - t2
+            let position =
+                h00 * first.positionAU +
+                h10 * durationDays * first.velocityAUPerDay +
+                h01 * second.positionAU +
+                h11 * durationDays * second.velocityAUPerDay
+            let dh00 = 6 * t2 - 6 * t
+            let dh10 = 3 * t2 - 4 * t + 1
+            let dh01 = -6 * t2 + 6 * t
+            let dh11 = 3 * t2 - 2 * t
+            let velocity =
+                (dh00 * first.positionAU + dh01 * second.positionAU) / durationDays +
+                dh10 * first.velocityAUPerDay +
+                dh11 * second.velocityAUPerDay
+            return Sample(
+                unixSecondsUTC: first.unixSecondsUTC +
+                    (second.unixSecondsUTC - first.unixSecondsUTC) * t,
+                positionAU: position,
+                velocityAUPerDay: velocity
+            )
         }
 
         func completedSegmentCount(at date: Date) -> Int {
@@ -102,6 +205,9 @@ final class MissionReplayEphemerisStore {
     private(set) var loadingError: Error?
     let spacecraftName: String
     private let fallbackMissionStartDate: Date
+    private lazy var renderedSpacecraftSamples: [Sample] = {
+        bodies[spacecraftName]?.renderSamples() ?? []
+    }()
 
     var missionStartDate: Date {
         bodies[spacecraftName]?.samples.first.map {
@@ -195,20 +301,69 @@ final class MissionReplayEphemerisStore {
     }
 
     func trajectoryPositions() -> [SCNVector3] {
-        bodies[spacecraftName]?.samples.map {
+        renderedSpacecraftSamples.map {
             Self.scenePosition(fromEclipticAU: $0.positionAU)
-        } ?? []
+        }
     }
 
     func completedSegmentCount(at date: Date) -> Int {
-        bodies[spacecraftName]?.completedSegmentCount(at: date) ?? 0
+        completedRenderedSegmentCount(at: date)
     }
 
     func trailTipStartPosition(at date: Date) -> SCNVector3? {
-        guard let position = bodies[spacecraftName]?.lastCompletedPosition(at: date) else {
-            return nil
+        guard let sample = lastCompletedRenderedSample(at: date) else { return nil }
+        return Self.scenePosition(fromEclipticAU: sample.positionAU)
+    }
+
+    /// Returns the active trail segment in spacecraft-local coordinates. Its
+    /// final vertex is exactly zero, so attaching the node to the spacecraft
+    /// guarantees a visually connected tip even at Voyager-scale distances.
+    func trailTipPositionsRelativeToSpacecraft(at date: Date) -> [SCNVector3] {
+        guard
+            let current = bodies[spacecraftName]?.state(at: date),
+            let previous = lastCompletedRenderedSample(at: date)
+        else { return [] }
+        let delta = previous.positionAU - current.positionAU
+        return [
+            Self.scenePosition(fromEclipticAU: delta),
+            SCNVector3Zero,
+        ]
+    }
+
+    private func completedRenderedSegmentCount(at date: Date) -> Int {
+        guard renderedSpacecraftSamples.count >= 2 else { return 0 }
+        let epoch = date.timeIntervalSince1970
+        if epoch <= renderedSpacecraftSamples[0].unixSecondsUTC { return 0 }
+        if epoch >= renderedSpacecraftSamples[renderedSpacecraftSamples.count - 1].unixSecondsUTC {
+            return renderedSpacecraftSamples.count - 1
         }
-        return Self.scenePosition(fromEclipticAU: position)
+        return max(renderedSampleUpperBound(for: epoch) - 1, 0)
+    }
+
+    private func lastCompletedRenderedSample(at date: Date) -> Sample? {
+        guard !renderedSpacecraftSamples.isEmpty else { return nil }
+        let epoch = date.timeIntervalSince1970
+        if epoch <= renderedSpacecraftSamples[0].unixSecondsUTC {
+            return renderedSpacecraftSamples[0]
+        }
+        if epoch >= renderedSpacecraftSamples[renderedSpacecraftSamples.count - 1].unixSecondsUTC {
+            return renderedSpacecraftSamples[renderedSpacecraftSamples.count - 1]
+        }
+        return renderedSpacecraftSamples[renderedSampleUpperBound(for: epoch) - 1]
+    }
+
+    private func renderedSampleUpperBound(for epoch: Double) -> Int {
+        var low = 0
+        var high = renderedSpacecraftSamples.count
+        while low < high {
+            let middle = (low + high) / 2
+            if renderedSpacecraftSamples[middle].unixSecondsUTC <= epoch {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        return min(max(low, 1), renderedSpacecraftSamples.count - 1)
     }
 
     private static func scenePosition(fromEclipticAU position: SIMD3<Double>) -> SCNVector3 {

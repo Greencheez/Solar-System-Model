@@ -16,6 +16,322 @@ import AppKit
 
 struct Solar_System_ModelTests {
 
+    @Test func missionReplayMenuIsAlphabetized() {
+        #expect(
+            SimulationMode.replayMissionsAlphabetically.map(\.missionButtonTitle) == [
+                "Cassini-Huygens",
+                "Mars Curiosity",
+                "Voyager 1",
+                "Voyager 2",
+            ]
+        )
+    }
+
+    @Test func optionalLightspeedMovementOverridesAdaptiveCameraSpeed() {
+        let requestedSpeed = CameraMovementLimits.speedOfLightAUPerSecond * 4
+
+        #expect(
+            CameraMovementLimits.applyingLightSpeedMovement(
+                to: requestedSpeed,
+                isEnabled: true
+            ) == CameraMovementLimits.speedOfLightAUPerSecond
+        )
+        #expect(
+            CameraMovementLimits.applyingLightSpeedMovement(
+                to: requestedSpeed,
+                isEnabled: false
+            ) == requestedSpeed
+        )
+        #expect(
+            CameraMovementLimits.applyingLightSpeedMovement(
+                to: CameraMovementLimits.speedOfLightAUPerSecond / 10,
+                isEnabled: true
+            ) == CameraMovementLimits.speedOfLightAUPerSecond
+        )
+        #expect(
+            abs(
+                CameraMovementLimits.speedOfLightAUPerSecond * 149_597_870.7 -
+                    299_792.458
+            ) < 0.001
+        )
+    }
+
+    @Test func timeWarpSlowsRegularDisplayedSpeedButPreservesLightspeed() {
+        let adaptiveSpeed: CGFloat = 0.0125
+        let warp: CGFloat = 10_000
+        let realSeconds: TimeInterval = 0.25
+        let distance = CameraMovementLimits.travelDistance(
+            commandedSpeedAUPerSecond: adaptiveSpeed,
+            realSeconds: realSeconds,
+            timeAcceleration: warp,
+            scalesWithTimeAcceleration: false
+        )
+        #expect(abs(distance - adaptiveSpeed * CGFloat(realSeconds)) < 0.000_001)
+        #expect(abs(CameraMovementLimits.simulationSpeed(
+            forTravelDistance: distance,
+            realSeconds: realSeconds,
+            timeAcceleration: warp
+        ) - adaptiveSpeed / warp) < 0.000_001)
+        #expect(abs(CameraMovementLimits.displayedSimulationSpeed(
+            commandedSpeed: adaptiveSpeed,
+            timeAcceleration: warp,
+            preservesSpeedThroughTimeWarp: false
+        ) - adaptiveSpeed / warp) < 0.000_001)
+
+        let lightDistance = CameraMovementLimits.travelDistance(
+            commandedSpeedAUPerSecond: CameraMovementLimits.speedOfLightAUPerSecond,
+            realSeconds: realSeconds,
+            timeAcceleration: warp,
+            scalesWithTimeAcceleration: true
+        )
+        #expect(abs(CameraMovementLimits.simulationSpeed(
+            forTravelDistance: lightDistance,
+            realSeconds: realSeconds,
+            timeAcceleration: warp
+        ) - CameraMovementLimits.speedOfLightAUPerSecond) < 0.000_000_001)
+        #expect(abs(
+            lightDistance / CGFloat(realSeconds) -
+                CameraMovementLimits.speedOfLightAUPerSecond * warp
+        ) < 0.000_001)
+        #expect(CameraMovementLimits.displayedSimulationSpeed(
+            commandedSpeed: CameraMovementLimits.speedOfLightAUPerSecond,
+            timeAcceleration: warp,
+            preservesSpeedThroughTimeWarp: true
+        ) == CameraMovementLimits.speedOfLightAUPerSecond)
+    }
+
+    @Test func monotonicClockRetainsDelayedHighWarpTime() {
+        let advanced = CameraMovementLimits.advancedSimulationElapsedTime(
+            current: 120,
+            monotonicRealDelta: 0.25,
+            timeAcceleration: 100_000_000,
+            isPaused: false
+        )
+        #expect(advanced == 25_000_120)
+        #expect(CameraMovementLimits.advancedSimulationElapsedTime(
+            current: advanced,
+            monotonicRealDelta: 10,
+            timeAcceleration: 100_000_000,
+            isPaused: true
+        ) == advanced)
+    }
+
+    @Test func lockOnStandoffIsTenObjectRadii() {
+        for radius: CGFloat in [0.000_003, 0.000_042_587, 0.004_650_47] {
+            #expect(CameraMovementLimits.lockStandoff(for: radius) == radius * 10)
+        }
+    }
+
+    @Test func lockedMovementChangesOnlyTheTargetRelativeOffset() {
+        let initial = SCNVector3(2, -3, 4)
+        let translated = CameraMovementLimits.translatedLockOffset(
+            initial,
+            direction: SCNVector3(0.5, 0.25, -1),
+            distance: 8
+        )
+        #expect(translated.x == 6)
+        #expect(translated.y == -1)
+        #expect(translated.z == -4)
+    }
+
+    @Test @MainActor func missionReplaysUseBundledNASASpacecraftModels() throws {
+        let expectedResources: [SimulationMode: String] = [
+            .voyager1: "Voyager",
+            .voyager2: "Voyager",
+            .marsCuriosity: "Curiosity",
+            .cassiniHuygens: "Cassini-Huygens",
+        ]
+        #expect(StarfieldSceneFactory.missionSpacecraftModelResourceNames == expectedResources)
+        let expectedPhysicalRadiiMeters: [SimulationMode: CGFloat] = [
+            .voyager1: 10,
+            .voyager2: 10,
+            .marsCuriosity: 2.3,
+            .cassiniHuygens: 5.5,
+        ]
+        #expect(
+            StarfieldSceneFactory.missionSpacecraftPhysicalRadiusMeters ==
+                expectedPhysicalRadiiMeters
+        )
+
+        for (mode, resourceName) in expectedResources {
+            #expect(Bundle.main.url(forResource: resourceName, withExtension: "usdz") != nil)
+            let scene = StarfieldSceneFactory.makeScene(
+                for: .solarSystem,
+                simulationMode: mode
+            )
+            let spacecraftName = try #require(mode.spacecraftName)
+            let spacecraft = try #require(scene.rootNode.childNode(
+                withName: spacecraftName,
+                recursively: true
+            ))
+            let model = try #require(spacecraft.childNode(
+                withName: "\(spacecraftName) NASA Model",
+                recursively: false
+            ))
+            #expect(spacecraft.childNode(
+                withName: "\(spacecraftName) Model Fallback",
+                recursively: true
+            ) == nil)
+
+            var geometryCount = 0
+            model.enumerateChildNodes { node, _ in
+                if node.geometry != nil {
+                    geometryCount += 1
+                }
+            }
+            #expect(geometryCount > 0)
+
+            let bounds = spacecraft.boundingBox
+            let width = bounds.max.x - bounds.min.x
+            let height = bounds.max.y - bounds.min.y
+            let depth = bounds.max.z - bounds.min.z
+            let renderedRadius = sqrt(width * width + height * height + depth * depth) / 2
+            let expectedRadius = StarfieldSceneFactory.missionSpacecraftRenderedRadius(for: mode)
+            #expect(abs(renderedRadius - expectedRadius) < 0.000_000_000_001)
+            #expect(abs(
+                expectedRadius * 2 * StarfieldSceneFactory.kilometersPerAstronomicalUnit - 10
+            ) < 0.000_001)
+
+            let marker = try #require(scene.rootNode.childNode(
+                withName: "\(spacecraftName) Distance Marker",
+                recursively: true
+            ))
+            let markerText = try #require(marker.childNodes.first)
+            let textBounds = try #require(markerText.geometry?.boundingBox)
+            let rawTextHeight = CGFloat(textBounds.max.y - textBounds.min.y)
+            let textHeight = rawTextHeight * markerText.scale.y
+            #expect(abs(textHeight - expectedRadius * 0.5) < 0.000_000_000_001)
+            let typedMarker = try #require(marker as? DistanceMarkerNode)
+            let scaleCompensation = Double(typedMarker.authoredScaleCompensation)
+            #expect(scaleCompensation > 1)
+
+            let distance = CameraMovementLimits.lockStandoff(for: expectedRadius)
+            let baseDistanceScale = distance * 0.0052 / expectedRadius
+            let probeDisplayedHeight = textHeight * baseDistanceScale *
+                CGFloat(scaleCompensation)
+            let expectedDisplayedHeight = rawTextHeight *
+                expectedRadius * 0.24 * baseDistanceScale
+            #expect(abs(probeDisplayedHeight - expectedDisplayedHeight) < 0.000_000_000_001)
+
+            let camera = StarfieldSceneFactory.makeCameraNode()
+            scene.rootNode.addChildNode(camera)
+            let view = InteractiveSCNView_macOS(frame: .zero, options: nil)
+            view.scene = scene
+            view.navigationCamera = camera
+            view.setLockedObjectName(spacecraftName)
+            #expect(abs(
+                (camera.camera?.zNear ?? 0) -
+                    StarfieldSceneFactory.lockedCameraNearPlane(for: expectedRadius)
+            ) < 1e-15)
+        }
+    }
+
+    @Test @MainActor func solarSystemBodiesAndMappedMoonsUseBundledPhotographicTextures() throws {
+        let expectedBodies = Set([
+            "Sun", "Mercury", "Venus", "Earth", "Moon", "Mars",
+            "Jupiter", "Saturn", "Uranus", "Neptune",
+        ])
+        #expect(Set(StarfieldSceneFactory.solarSystemScopeTextureFilenames.keys) == expectedBodies)
+
+        let expectedNASAMoons = Set([
+            "Phobos", "Deimos", "Io", "Europa", "Ganymede", "Callisto",
+            "Mimas", "Enceladus", "Tethys", "Dione", "Rhea", "Titan",
+            "Iapetus",
+        ])
+        #expect(Set(StarfieldSceneFactory.nasaMoonTextureFilenames.keys) == expectedNASAMoons)
+
+        let expectedUSGSMoons = Set(["Triton"])
+        #expect(Set(StarfieldSceneFactory.usgsMoonTextureFilenames.keys) == expectedUSGSMoons)
+
+        #if canImport(AppKit)
+        let scene = StarfieldSceneFactory.makeScene(for: .solarSystem)
+        for bodyName in ["Sun", "Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune"] {
+            let body = try #require(scene.rootNode.childNode(
+                withName: bodyName,
+                recursively: true
+            ))
+            let image = try #require(body.geometry?.firstMaterial?.diffuse.contents as? NSImage)
+            let representation = try #require(image.representations.first)
+            #expect(representation.pixelsWide == 2_048)
+            #expect(representation.pixelsHigh == 1_024)
+        }
+
+        for moonName in expectedNASAMoons {
+            let moon = try #require(scene.rootNode.childNode(
+                withName: moonName,
+                recursively: true
+            ))
+            let image = try #require(moon.geometry?.firstMaterial?.diffuse.contents as? NSImage)
+            let representation = try #require(image.representations.first)
+            #expect(representation.pixelsWide >= 720)
+            #expect(representation.pixelsWide == representation.pixelsHigh * 2)
+        }
+
+        for moonName in expectedUSGSMoons {
+            let moon = try #require(scene.rootNode.childNode(
+                withName: moonName,
+                recursively: true
+            ))
+            let image = try #require(moon.geometry?.firstMaterial?.diffuse.contents as? NSImage)
+            let representation = try #require(image.representations.first)
+            #expect(representation.pixelsWide == 1_024)
+            #expect(representation.pixelsHigh == 512)
+        }
+        #endif
+    }
+
+    @Test @MainActor func unresolvedBodiesUseDistinctPredictedSurfaceTextures() throws {
+        #if canImport(AppKit)
+        let solarScene = StarfieldSceneFactory.makeScene(for: .solarSystem)
+        let observedMoonNames = Set(["Moon"])
+            .union(StarfieldSceneFactory.nasaMoonTextureFilenames.keys)
+            .union(StarfieldSceneFactory.usgsMoonTextureFilenames.keys)
+        let predictedMoonNames = Set(StarfieldSceneFactory.satelliteMoons.map(\.name))
+            .subtracting(observedMoonNames)
+        var predictedMoonImages = Set<ObjectIdentifier>()
+
+        for moonName in predictedMoonNames {
+            let moon = try #require(solarScene.rootNode.childNode(
+                withName: moonName,
+                recursively: true
+            ))
+            let image = try #require(moon.geometry?.firstMaterial?.diffuse.contents as? NSImage)
+            let representation = try #require(image.representations.first)
+            #expect(representation.pixelsWide == representation.pixelsHigh * 2)
+            predictedMoonImages.insert(ObjectIdentifier(image))
+        }
+        #expect(predictedMoonImages.count == predictedMoonNames.count)
+
+        for system in StarfieldSceneFactory.cataloguedSystems {
+            let scene = StarfieldSceneFactory.makeScene(for: system.starSystem)
+
+            for star in system.stars {
+                let node = try #require(scene.rootNode.childNode(
+                    withName: star.name,
+                    recursively: true
+                ))
+                let material = try #require(node.geometry?.firstMaterial)
+                let diffuse = try #require(material.diffuse.contents as? NSImage)
+                let emission = try #require(material.emission.contents as? NSImage)
+                let representation = try #require(diffuse.representations.first)
+                #expect(representation.pixelsWide == representation.pixelsHigh * 2)
+                #expect(diffuse === emission)
+                #expect(material.lightingModel == .constant)
+            }
+
+            for planet in system.planets {
+                let node = try #require(scene.rootNode.childNode(
+                    withName: planet.name,
+                    recursively: true
+                ))
+                let image = try #require(node.geometry?.firstMaterial?.diffuse.contents as? NSImage)
+                let representation = try #require(image.representations.first)
+                #expect(representation.pixelsWide == representation.pixelsHigh * 2)
+            }
+        }
+        #endif
+    }
+
     @Test func predictedOrbitClosesAndReturnsToItsHorizonsState() throws {
         let sample = EphemerisSample(
             julianDayTDB: 2_460_000,
@@ -40,7 +356,7 @@ struct Solar_System_ModelTests {
     @Test @MainActor func voyagerReplayPackLoadsAndMatchesEncounterGeometry() throws {
         let store = VoyagerSPICEEphemerisStore.shared
         #expect(store.isAvailable)
-        #expect(store.bodies.count == 10)
+        #expect(store.bodies.count == 1)
 
         let formatter = ISO8601DateFormatter()
         let jupiterEncounter = try #require(
@@ -49,9 +365,10 @@ struct Solar_System_ModelTests {
         let voyager = try #require(
             store.scenePosition(for: "Voyager 1", date: jupiterEncounter)
         )
-        let jupiter = try #require(
-            store.scenePosition(for: "Jupiter", date: jupiterEncounter)
-        )
+        let jupiter = try #require(SolarSystemEphemerisStore.shared.scenePosition(
+            for: "Jupiter",
+            date: jupiterEncounter
+        ))
         let voyagerVector = SIMD3<Double>(
             Double(voyager.x),
             Double(voyager.y),
@@ -103,6 +420,15 @@ struct Solar_System_ModelTests {
         #expect(probe?.opacity == 1)
         #expect((trail?.geometry?.elements.first?.primitiveRange.length ?? 0) > 0)
         #expect(trailTip?.geometry != nil)
+        #expect(trailTip?.parent === probe)
+        #expect(store.trajectoryPositions().count >
+            (store.bodies[store.spacecraftName]?.samples.count ?? 0))
+        let localTip = store.trailTipPositionsRelativeToSpacecraft(at: encounter)
+        #expect(localTip.count == 2)
+        let tipEnd = try #require(localTip.last)
+        #expect(abs(tipEnd.x) < 1e-15)
+        #expect(abs(tipEnd.y) < 1e-15)
+        #expect(abs(tipEnd.z) < 1e-15)
         #expect(StarfieldSceneFactory.objectNames(
             for: .solarSystem,
             simulationMode: .voyager1
@@ -146,7 +472,7 @@ struct Solar_System_ModelTests {
 
         for mission in missions {
             #expect(mission.store.isAvailable)
-            #expect(mission.store.bodies.count == 10)
+            #expect(mission.store.bodies.count == 1)
             let expectedStart = try #require(formatter.date(from: mission.start))
             let expectedStop = try #require(formatter.date(from: mission.stop))
             #expect(abs(
@@ -249,22 +575,16 @@ struct Solar_System_ModelTests {
         }
     }
 
-    @Test @MainActor func replayMoonTrackUsesTheHistoricalSPICEState() throws {
-        for store in [
-            MissionReplayStores.voyager1,
-            MissionReplayStores.voyager2,
-            MissionReplayStores.marsCuriosity,
-            MissionReplayStores.cassiniHuygens,
-        ] {
-            let date = store.missionStartDate
-            let moonPosition = try #require(store.scenePosition(
+    @Test @MainActor func replayMoonTrackUsesTheSharedHistoricalDE442State() throws {
+        for mode in SimulationMode.replayMissionsAlphabetically {
+            let date = try #require(mode.replayStore?.missionStartDate)
+            let moonPosition = try #require(SolarSystemEphemerisStore.shared.scenePosition(
                 for: "Moon",
                 date: date,
                 relativeTo: "Earth"
             ))
-            let ring = store.orbitRingPositions(
+            let ring = SolarSystemEphemerisStore.shared.orbitRingPositions(
                 for: "Moon",
-                relativeTo: "Earth",
                 date: date,
                 sampleCount: 2_048
             )
@@ -281,7 +601,119 @@ struct Solar_System_ModelTests {
         }
     }
 
-    @Test @MainActor func unlockingSaturnRestoresItsWhiteNameTag() throws {
+    @Test @MainActor func bundledDE442Covers1950Through2650AndMatchesJ2000() throws {
+        let store = SolarSystemEphemerisStore.shared
+        #expect(store.bundledLoadingError == nil)
+        #expect(store.bundledBodies.count == 46)
+        let formatter = ISO8601DateFormatter()
+        let start = try #require(formatter.date(from: "1950-01-01T00:00:00Z"))
+        let stop = try #require(formatter.date(from: "2650-01-24T00:00:00Z"))
+        let earthCoverage = try #require(store.bundledBodies["Earth"]?.coverage)
+        #expect(earthCoverage.lowerBound == start)
+        #expect(earthCoverage.upperBound == stop)
+
+        let epoch = try #require(formatter.date(from: "2000-01-01T00:00:00Z"))
+        let earth = try #require(store.state(for: "Earth", date: epoch))
+        let officialDE442Position = SIMD3<Double>(
+            -0.1685374509222801,
+            0.968781070531298,
+            -0.000004120467120262844
+        )
+        let officialDE442Velocity = SIMD3<Double>(
+            -0.0172339077618224,
+            -0.003007884909151324,
+            0.00000003572986108642698
+        )
+        #expect(simd_distance(earth.positionAU, officialDE442Position) < 1e-12)
+        #expect(simd_distance(earth.velocityAUPerDay, officialDE442Velocity) < 1e-12)
+    }
+
+    @Test @MainActor func lightweightMoonFallbackIsHorizonsAnchoredAndPrecesses() throws {
+        let formatter = ISO8601DateFormatter()
+        let anchor = try #require(formatter.date(from: "2000-01-02T00:00:00Z"))
+        let later = try #require(formatter.date(from: "2025-01-02T00:00:00Z"))
+        let store = SolarSystemEphemerisStore.shared
+        let anchorState = try #require(store.state(for: "Io", date: anchor))
+        let sourceAnchor = try #require(store.bundledBodies["Io"]?.samples.last)
+        #expect(simd_distance(anchorState.positionAU, sourceAnchor.positionAU) < 1e-15)
+
+        let anchorRing = store.orbitRingPositions(for: "Io", date: anchor, sampleCount: 128)
+        let laterRing = store.orbitRingPositions(for: "Io", date: later, sampleCount: 128)
+        #expect(anchorRing.count == 129)
+        #expect(laterRing.count == 129)
+        let change = SIMD3<Double>(
+            Double(anchorRing[0].x - laterRing[0].x),
+            Double(anchorRing[0].y - laterRing[0].y),
+            Double(anchorRing[0].z - laterRing[0].z)
+        )
+        #expect(simd_length(change) > 1e-8)
+    }
+
+    @Test @MainActor func de442TrajectoryRingContainsTheExactDateSpecificPosition() throws {
+        let formatter = ISO8601DateFormatter()
+        let date = try #require(formatter.date(from: "2035-01-01T00:00:00Z"))
+        let store = SolarSystemEphemerisStore.shared
+        let period = try #require(
+            StarfieldSceneFactory.Planet.modelPlanets.first { $0.name == "Saturn" }
+        ).orbitDuration
+        let positions = store.trajectoryRingPositions(
+            for: "Saturn",
+            date: date,
+            orbitalPeriod: period,
+            sampleCount: 512
+        )
+        let current = try #require(store.scenePosition(for: "Saturn", date: date))
+        #expect(positions.count >= 514)
+        let first = try #require(positions.first)
+        let last = try #require(positions.last)
+        #expect(abs(first.x - last.x) < 1e-15)
+        #expect(abs(first.y - last.y) < 1e-15)
+        #expect(abs(first.z - last.z) < 1e-15)
+        #expect(positions.contains { position in
+            simd_distance(
+                SIMD3<Double>(Double(position.x), Double(position.y), Double(position.z)),
+                SIMD3<Double>(Double(current.x), Double(current.y), Double(current.z))
+            ) < 1e-10
+        })
+
+        let before = try #require(store.state(for: "Saturn", date: date.addingTimeInterval(-1)))
+        let after = try #require(store.state(for: "Saturn", date: date.addingTimeInterval(1)))
+        let state = try #require(store.state(for: "Saturn", date: date))
+        let finiteDifferenceVelocity = (after.positionAU - before.positionAU) * (86_400 / 2)
+        #expect(simd_distance(finiteDifferenceVelocity, state.velocityAUPerDay) < 1e-8)
+    }
+
+    @Test @MainActor func detailedAsteroidSectorsAttachInsideTheNestedBeltHierarchy() throws {
+        let scene = StarfieldSceneFactory.makeScene(for: .solarSystem)
+        let solarSystem = try #require(scene.rootNode.childNode(
+            withName: "Centered Solar System Model",
+            recursively: true
+        ))
+        let definition = try #require(StarfieldSceneFactory.beltDefinitions.first)
+        let sector = StarfieldSceneFactory.makeDetailedAsteroidSector(
+            for: definition,
+            sectorIndex: 0,
+            highDetail: true
+        )
+
+        #expect(StarfieldSceneFactory.attachDetailedAsteroidSector(
+            sector,
+            for: definition,
+            to: solarSystem
+        ))
+
+        let rotationRoot = try #require(solarSystem.childNode(
+            withName: "\(definition.id) Rotation Root",
+            recursively: true
+        ))
+        #expect(sector.parent === rotationRoot)
+        #expect(sector.childNodes.count == definition.detailedAsteroidsPerSector)
+        for asteroid in sector.childNodes {
+            #expect(asteroid.childNodes.count == 2)
+        }
+    }
+
+    @Test @MainActor func markerColorsAlwaysFollowTheCurrentRenderFrameLock() throws {
         #if canImport(AppKit)
         let scene = StarfieldSceneFactory.makeScene(for: .solarSystem)
         let camera = StarfieldSceneFactory.makeCameraNode()
@@ -290,26 +722,64 @@ struct Solar_System_ModelTests {
         view.scene = scene
         view.navigationCamera = camera
 
-        let marker = try #require(scene.rootNode.childNode(
-            withName: "Saturn Distance Marker",
+        func markerColor(for name: String) throws -> NSColor {
+            let marker = try #require(scene.rootNode.childNode(
+                withName: "\(name) Distance Marker",
+                recursively: true
+            ))
+            let material = try #require(marker.childNodes.first?.geometry?.firstMaterial)
+            return try #require(
+                (material.emission.contents as? NSColor)?.usingColorSpace(.deviceRGB)
+            )
+        }
+
+        var rendererTime: TimeInterval = 0
+        view.renderer(view, updateAtTime: rendererTime)
+        func renderNextFrame() {
+            rendererTime += 1.0 / 60.0
+            view.renderer(view, updateAtTime: rendererTime)
+        }
+
+        for name in ["Saturn", "Earth", "Moon", "Jupiter"] {
+            view.setLockedObjectName(name)
+            renderNextFrame()
+            let lockedColor = try markerColor(for: name)
+            #expect(lockedColor.redComponent > 0.9)
+            #expect(lockedColor.greenComponent < 0.2)
+
+            view.setLockedObjectName(nil)
+            renderNextFrame()
+            let unlockedColor = try markerColor(for: name)
+            #expect(unlockedColor.redComponent > 0.99)
+            #expect(unlockedColor.greenComponent > 0.99)
+            #expect(unlockedColor.blueComponent > 0.99)
+        }
+
+        // Switching directly between targets must whiten the previous marker
+        // in the same renderer-owned reconciliation pass.
+        view.setLockedObjectName("Saturn")
+        renderNextFrame()
+        view.setLockedObjectName("Earth")
+        renderNextFrame()
+        let releasedSaturnColor = try markerColor(for: "Saturn")
+        let lockedEarthColor = try markerColor(for: "Earth")
+        #expect(releasedSaturnColor.greenComponent > 0.99)
+        #expect(lockedEarthColor.greenComponent < 0.2)
+
+        // A target can disappear between SwiftUI selection and SceneKit's
+        // presentation lookup. That failed acquisition must still release the
+        // previous target instead of allowing it to become red again.
+        let mars = try #require(scene.rootNode.childNode(
+            withName: "Mars",
             recursively: true
         ))
-        let material = try #require(marker.childNodes.first?.geometry?.firstMaterial)
-
-        view.setLockedObjectName("Saturn")
-        let lockedColor = try #require(
-            (material.emission.contents as? NSColor)?.usingColorSpace(.deviceRGB)
-        )
-        #expect(lockedColor.redComponent > 0.9)
-        #expect(lockedColor.greenComponent < 0.2)
-
-        view.setLockedObjectName(nil)
-        let unlockedColor = try #require(
-            (material.emission.contents as? NSColor)?.usingColorSpace(.deviceRGB)
-        )
-        #expect(unlockedColor.redComponent > 0.99)
-        #expect(unlockedColor.greenComponent > 0.99)
-        #expect(unlockedColor.blueComponent > 0.99)
+        mars.removeFromParentNode()
+        view.setLockedObjectName("Mars")
+        renderNextFrame()
+        let releasedEarthColor = try markerColor(for: "Earth")
+        #expect(releasedEarthColor.redComponent > 0.99)
+        #expect(releasedEarthColor.greenComponent > 0.99)
+        #expect(releasedEarthColor.blueComponent > 0.99)
         #endif
     }
 
@@ -420,6 +890,101 @@ struct Solar_System_ModelTests {
                 #expect(ringCount == 1)
             }
         }
+    }
+
+    @Test @MainActor func moonTrailToggleBuildsAnAbsoluteGlowingHistory() throws {
+        let scene = StarfieldSceneFactory.makeScene(for: .solarSystem)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        StarfieldSceneFactory.applySimulationTime(
+            0,
+            simulationDate: date,
+            simulationMode: .regular,
+            to: scene
+        )
+        SCNTransaction.flush()
+
+        let controller = StarfieldSceneFactory.MoonTrailController { moon, sampleDate in
+            let moonAngle = CGFloat(
+                sampleDate.timeIntervalSince1970 /
+                    max(abs(moon.orbitDuration), 1)
+            ) * .pi * 2
+            let planetAngle = CGFloat(
+                sampleDate.timeIntervalSince1970 / (365.25 * 86_400)
+            ) * .pi * 2
+            return SCNVector3(
+                cos(planetAngle) + cos(moonAngle) * moon.orbitRadius,
+                0,
+                sin(planetAngle) + sin(moonAngle) * moon.orbitRadius
+            )
+        }
+        controller.setEnabled(true, in: scene)
+        controller.update(
+            in: scene,
+            at: date
+        )
+        let moon = try #require(StarfieldSceneFactory.satelliteMoons.first {
+            $0.name == "Moon"
+        })
+        controller.update(
+            in: scene,
+            at: date.addingTimeInterval(moon.orbitDuration / 10)
+        )
+
+        let trailName = StarfieldSceneFactory.MoonTrailController.nodeName(for: "Moon")
+        let trail = try #require(scene.rootNode.childNode(
+            withName: trailName,
+            recursively: true
+        ))
+        let solarSystem = try #require(scene.rootNode.childNode(
+            withName: "Centered Solar System Model",
+            recursively: true
+        ))
+        #expect(trail.parent === solarSystem)
+        #expect(try #require(trail.geometry?.sources(for: .vertex).first).vectorCount >= 2)
+        #expect(trail.geometry?.firstMaterial?.lightingModel == .constant)
+        #expect(trail.opacity > 0)
+
+        let earthMarker = try #require(scene.rootNode.childNode(
+            withName: "Earth Distance Marker",
+            recursively: true
+        ))
+        earthMarker.opacity = 0.35
+        controller.update(
+            in: scene,
+            at: date.addingTimeInterval(moon.orbitDuration / 10)
+        )
+        #expect(abs(trail.opacity - 0.35) < 0.000_1)
+
+        controller.setEnabled(false, in: scene)
+        // SwiftUI only posts the request; the renderer owns the actual node
+        // retirement at its next frame boundary.
+        controller.update(
+            in: scene,
+            at: date.addingTimeInterval(moon.orbitDuration / 5)
+        )
+        #expect(scene.rootNode.childNode(withName: trailName, recursively: true) == nil)
+
+        // Disabling is idempotent and later render updates must neither
+        // recreate the trail nor touch cleared history.
+        controller.update(
+            in: scene,
+            at: date.addingTimeInterval(moon.orbitDuration / 5)
+        )
+        controller.setEnabled(false, in: scene)
+        #expect(scene.rootNode.childNode(withName: trailName, recursively: true) == nil)
+
+        controller.setEnabled(true, in: scene)
+        controller.update(
+            in: scene,
+            at: date.addingTimeInterval(moon.orbitDuration / 5)
+        )
+        #expect(scene.rootNode.childNode(withName: trailName, recursively: true) != nil)
+        controller.setEnabled(false, in: scene)
+        controller.update(
+            in: scene,
+            at: date.addingTimeInterval(moon.orbitDuration / 4)
+        )
+        #expect(scene.rootNode.childNode(withName: trailName, recursively: true) == nil)
     }
 
     @Test @MainActor func epsilonEridaniDebrisBeltsAndCatalogCameraAreAvailable() throws {
@@ -618,6 +1183,68 @@ struct Solar_System_ModelTests {
         #expect(directBelt.geometry?.elements.first?.primitiveRange.length ==
             rebasedBelt.geometry?.elements.first?.primitiveRange.length)
         #expect(abs(directBelt.opacity - rebasedBelt.opacity) < 0.000_001)
+    }
+
+    @Test @MainActor func cataloguedBeltsStreamDetailedMarkedObjectsInTheirOwnPlanes() throws {
+        let scene = StarfieldSceneFactory.makeScene(for: .epsilonEridani)
+        let system = try #require(StarfieldSceneFactory.cataloguedSystem(for: .epsilonEridani))
+        let systemRoot = try #require(scene.rootNode.childNode(
+            withName: system.rootName,
+            recursively: true
+        ))
+        #expect(StarfieldSceneFactory.streamingBeltDefinitions(for: .epsilonEridani).count == 3)
+
+        for (sectorIndex, belt) in system.belts.enumerated() {
+            #expect(belt.detailedAsteroidsPerSector > 0)
+            #expect(belt.detailLoadDistance > 0)
+            #expect(belt.minimumRenderedRadius > 0)
+
+            let plane = try #require(systemRoot.childNode(
+                withName: "\(belt.id) Orbital Plane",
+                recursively: true
+            ))
+            let radius = (belt.innerRadius + belt.outerRadius) / 2
+            let systemPosition = plane.convertPosition(
+                SCNVector3(radius, 0, 0),
+                to: systemRoot
+            )
+            let recoveredBeltPosition = StarfieldSceneFactory.beltLocalPosition(
+                for: systemPosition,
+                definition: belt
+            )
+            #expect(abs(recoveredBeltPosition.x - radius) < 0.000_1)
+            #expect(abs(recoveredBeltPosition.y) < 0.000_1)
+            #expect(abs(recoveredBeltPosition.z) < 0.000_1)
+
+            let sector = StarfieldSceneFactory.makeDetailedAsteroidSector(
+                for: belt,
+                sectorIndex: sectorIndex,
+                highDetail: true
+            )
+            #expect(StarfieldSceneFactory.attachDetailedAsteroidSector(
+                sector,
+                for: belt,
+                to: systemRoot
+            ))
+            #expect(sector.childNodes.count == belt.detailedAsteroidsPerSector)
+            for asteroid in sector.childNodes {
+                #expect(asteroid.childNodes.count == 2)
+            }
+        }
+
+        StarfieldSceneFactory.updateCataloguedBeltAppearance(
+            for: .epsilonEridani,
+            cameraPosition: SCNVector3Zero,
+            in: scene,
+            hiddenBeltIDs: Set(system.belts.map(\.id))
+        )
+        for belt in system.belts {
+            let distantLayer = try #require(scene.rootNode.childNode(
+                withName: "\(belt.id) Distant Point Cloud",
+                recursively: true
+            ))
+            #expect(distantLayer.opacity == 0)
+        }
     }
 
 }

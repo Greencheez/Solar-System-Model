@@ -113,6 +113,95 @@ struct EphemerisState: Sendable {
     }
 }
 
+/// Runtime representation of the bundled DE442 sample pack. The time key is
+/// UTC Unix time rather than an approximate "UTC-as-TDB" Julian date, so a
+/// requested historical date selects the correct SPICE state across leap
+/// seconds without requiring CSPICE in the app.
+struct BundledEphemerisBody: Sendable {
+    struct Sample: Sendable {
+        let unixSecondsUTC: Double
+        let positionAU: SIMD3<Double>
+        let velocityAUPerDay: SIMD3<Double>
+    }
+
+    let naifID: Int32
+    let centerID: Int32
+    let samples: [Sample]
+
+    var coverage: ClosedRange<Date>? {
+        guard let first = samples.first, let last = samples.last else { return nil }
+        return Date(timeIntervalSince1970: first.unixSecondsUTC)...Date(timeIntervalSince1970: last.unixSecondsUTC)
+    }
+
+    func state(at date: Date) -> EphemerisState? {
+        guard samples.count >= 2 else { return nil }
+        let epoch = date.timeIntervalSince1970
+        guard epoch >= samples[0].unixSecondsUTC,
+              epoch <= samples[samples.count - 1].unixSecondsUTC
+        else { return nil }
+
+        let upper = upperBound(for: epoch)
+        let first = samples[upper - 1]
+        let second = samples[upper]
+        let spanSeconds = second.unixSecondsUTC - first.unixSecondsUTC
+        guard spanSeconds > 0 else {
+            return EphemerisState(positionAU: first.positionAU, velocityAUPerDay: first.velocityAUPerDay)
+        }
+
+        let t = (epoch - first.unixSecondsUTC) / spanSeconds
+        let durationDays = spanSeconds / 86_400.0
+        let t2 = t * t
+        let t3 = t2 * t
+        let h00 = 2 * t3 - 3 * t2 + 1
+        let h10 = t3 - 2 * t2 + t
+        let h01 = -2 * t3 + 3 * t2
+        let h11 = t3 - t2
+        let position =
+            h00 * first.positionAU +
+            h10 * durationDays * first.velocityAUPerDay +
+            h01 * second.positionAU +
+            h11 * durationDays * second.velocityAUPerDay
+        // Differentiate the same cubic Hermite polynomial used for position.
+        // A linear velocity blend is not the derivative of that curve and
+        // makes osculating energy/eccentricity pulse once per sample interval.
+        let dh00 = 6 * t2 - 6 * t
+        let dh10 = 3 * t2 - 4 * t + 1
+        let dh01 = -6 * t2 + 6 * t
+        let dh11 = 3 * t2 - 2 * t
+        let velocity =
+            (dh00 * first.positionAU + dh01 * second.positionAU) / durationDays +
+            dh10 * first.velocityAUPerDay +
+            dh11 * second.velocityAUPerDay
+        return EphemerisState(positionAU: position, velocityAUPerDay: velocity)
+    }
+
+    func nearestSample(to date: Date) -> Sample? {
+        guard !samples.isEmpty else { return nil }
+        let epoch = date.timeIntervalSince1970
+        if epoch <= samples[0].unixSecondsUTC { return samples[0] }
+        if epoch >= samples[samples.count - 1].unixSecondsUTC { return samples[samples.count - 1] }
+        let upper = upperBound(for: epoch)
+        let lowerSample = samples[upper - 1]
+        let upperSample = samples[upper]
+        return epoch - lowerSample.unixSecondsUTC <= upperSample.unixSecondsUTC - epoch
+            ? lowerSample : upperSample
+    }
+
+    private func upperBound(for epoch: Double) -> Int {
+        var low = 1
+        var high = samples.count
+        while low < high {
+            let middle = (low + high) / 2
+            if samples[middle].unixSecondsUTC <= epoch {
+                low = middle + 1
+            } else {
+                high = middle
+            }
+        }
+        return min(max(low, 1), samples.count - 1)
+    }
+}
+
 /// A two-body osculating orbit reconstructed from one Horizons position and
 /// velocity vector. The same orbit supplies both rendered body positions and
 /// the visible guide, so a body cannot drift away from its ring.
@@ -195,6 +284,42 @@ struct PredictedOrbit: Sendable {
         }
     }
 
+    func ringTransform() -> simd_float4x4 {
+        Self.ringTransform(
+            semiMajorAxisAU: semiMajorAxisAU,
+            eccentricity: eccentricity,
+            periapsisDirection: periapsisDirection,
+            transverseDirection: transverseDirection
+        )
+    }
+
+    static func ringTransform(
+        semiMajorAxisAU: Double,
+        eccentricity: Double,
+        periapsisDirection: SIMD3<Double>,
+        transverseDirection: SIMD3<Double>
+    ) -> simd_float4x4 {
+        let semiMinorAxis = semiMajorAxisAU * sqrt(max(1 - eccentricity * eccentricity, 0))
+        let scenePeriapsis = SIMD3<Float>(
+            Float(periapsisDirection.x),
+            Float(periapsisDirection.z),
+            Float(periapsisDirection.y)
+        )
+        let sceneTransverse = SIMD3<Float>(
+            Float(transverseDirection.x),
+            Float(transverseDirection.z),
+            Float(transverseDirection.y)
+        )
+        let sceneNormal = simd_normalize(simd_cross(scenePeriapsis, sceneTransverse))
+        let center = scenePeriapsis * Float(-semiMajorAxisAU * eccentricity)
+        return simd_float4x4(columns: (
+            SIMD4(scenePeriapsis * Float(semiMajorAxisAU), 0),
+            SIMD4(sceneTransverse * Float(semiMinorAxis), 0),
+            SIMD4(sceneNormal, 0),
+            SIMD4(center, 1)
+        ))
+    }
+
     private func solveEccentricAnomaly(_ meanAnomaly: Double) -> Double {
         var eccentricAnomaly = eccentricity < 0.8 ? meanAnomaly : .pi
         for _ in 0..<12 {
@@ -209,6 +334,128 @@ struct PredictedOrbit: Sendable {
         let fullTurn = Double.pi * 2
         let remainder = angle.truncatingRemainder(dividingBy: fullTurn)
         return remainder >= 0 ? remainder : remainder + fullTurn
+    }
+}
+
+/// Lightweight long-span satellite model. It keeps the Horizons-anchored
+/// osculating ellipse but adds the dominant J2 nodal and apsidal precession of
+/// the parent planet. This is substantially better than a frozen ellipse for
+/// moons lacking practical 700-year SPKs, without pretending to reproduce
+/// resonances and close satellite interactions.
+struct SecularMoonOrbit: Sendable {
+    let base: PredictedOrbit
+    let planetPole: SIMD3<Double>
+    let nodalRateRadiansPerDay: Double
+    let apsidalRateRadiansPerDay: Double
+
+    init?(
+        sample: EphemerisSample,
+        gravitationalParameterAU3PerDay2 mu: Double,
+        planetPole: SIMD3<Double>,
+        j2: Double,
+        equatorialRadiusAU: Double
+    ) {
+        guard let base = PredictedOrbit(
+            sample: sample,
+            gravitationalParameterAU3PerDay2: mu
+        ) else { return nil }
+        let normalizedPole = simd_normalize(planetPole)
+        let orbitNormal = simd_normalize(simd_cross(
+            base.periapsisDirection,
+            base.transverseDirection
+        ))
+        let cosineInclination = min(max(simd_dot(orbitNormal, normalizedPole), -1), 1)
+        let semiLatusRectum = base.semiMajorAxisAU * (1 - base.eccentricity * base.eccentricity)
+        guard semiLatusRectum > 0 else { return nil }
+        let factor = j2 * base.meanMotionRadiansPerDay *
+            pow(equatorialRadiusAU / semiLatusRectum, 2)
+        self.base = base
+        self.planetPole = normalizedPole
+        nodalRateRadiansPerDay = -1.5 * factor * cosineInclination
+        apsidalRateRadiansPerDay = 0.75 * factor *
+            (5 * cosineInclination * cosineInclination - 1)
+    }
+
+    func state(at julianDayTDB: Double) -> EphemerisState {
+        let unprecessed = base.state(at: julianDayTDB)
+        let deltaDays = julianDayTDB - base.epochJulianDayTDB
+        let originalNormal = simd_normalize(simd_cross(
+            base.periapsisDirection,
+            base.transverseDirection
+        ))
+        let apsidalPosition = rotate(
+            unprecessed.positionAU,
+            around: originalNormal,
+            by: apsidalRateRadiansPerDay * deltaDays
+        )
+        let apsidalRate = apsidalRateRadiansPerDay
+        let apsidalVelocity = rotate(
+            unprecessed.velocityAUPerDay,
+            around: originalNormal,
+            by: apsidalRate * deltaDays
+        ) + apsidalRate * simd_cross(originalNormal, apsidalPosition)
+        let nodeAngle = nodalRateRadiansPerDay * deltaDays
+        let position = rotate(apsidalPosition, around: planetPole, by: nodeAngle)
+        let velocity = rotate(apsidalVelocity, around: planetPole, by: nodeAngle) +
+            nodalRateRadiansPerDay * simd_cross(planetPole, position)
+        return EphemerisState(
+            positionAU: position,
+            velocityAUPerDay: velocity
+        )
+    }
+
+    func ringPositions(at julianDayTDB: Double, sampleCount: Int) -> [SIMD3<Double>] {
+        let deltaDays = julianDayTDB - base.epochJulianDayTDB
+        let originalNormal = simd_normalize(simd_cross(
+            base.periapsisDirection,
+            base.transverseDirection
+        ))
+        let apsidalAngle = apsidalRateRadiansPerDay * deltaDays
+        let nodeAngle = nodalRateRadiansPerDay * deltaDays
+        return base.ringPositions(sampleCount: sampleCount).map {
+            rotate(
+                rotate($0, around: originalNormal, by: apsidalAngle),
+                around: planetPole,
+                by: nodeAngle
+            )
+        }
+    }
+
+    func ringTransform(at julianDayTDB: Double) -> simd_float4x4 {
+        let deltaDays = julianDayTDB - base.epochJulianDayTDB
+        let originalNormal = simd_normalize(simd_cross(
+            base.periapsisDirection,
+            base.transverseDirection
+        ))
+        let apsidalAngle = apsidalRateRadiansPerDay * deltaDays
+        let nodeAngle = nodalRateRadiansPerDay * deltaDays
+        let periapsis = rotate(
+            rotate(base.periapsisDirection, around: originalNormal, by: apsidalAngle),
+            around: planetPole,
+            by: nodeAngle
+        )
+        let transverse = rotate(
+            rotate(base.transverseDirection, around: originalNormal, by: apsidalAngle),
+            around: planetPole,
+            by: nodeAngle
+        )
+        return PredictedOrbit.ringTransform(
+            semiMajorAxisAU: base.semiMajorAxisAU,
+            eccentricity: base.eccentricity,
+            periapsisDirection: periapsis,
+            transverseDirection: transverse
+        )
+    }
+
+    private func rotate(
+        _ vector: SIMD3<Double>,
+        around axis: SIMD3<Double>,
+        by angle: Double
+    ) -> SIMD3<Double> {
+        let cosine = cos(angle)
+        let sine = sin(angle)
+        return vector * cosine + simd_cross(axis, vector) * sine +
+            axis * simd_dot(axis, vector) * (1 - cosine)
     }
 }
 
@@ -269,25 +516,54 @@ final class SolarSystemEphemerisStore {
     static let shared = SolarSystemEphemerisStore()
 
     private(set) var cache: SolarSystemEphemerisCache?
+    private(set) var bundledBodies: [String: BundledEphemerisBody] = [:]
+    private(set) var bundledLoadingError: Error?
     private var predictedOrbits: [String: PredictedOrbit] = [:]
+    private var secularMoonOrbits: [String: SecularMoonOrbit] = [:]
     private var refreshTask: Task<Void, Never>?
 
     private init() {
+        do {
+            bundledBodies = try Self.loadBundledDE442Pack()
+            if let moonAnchors = try? Self.loadBundledPack(
+                resourceName: "MoonOrbitAnchors",
+                magic: "SSMOON01"
+            ) {
+                bundledBodies.merge(moonAnchors) { de442Body, _ in de442Body }
+            }
+        } catch {
+            bundledLoadingError = error
+        }
         cache = try? Self.loadCache()
         rebuildPredictedOrbits()
     }
 
     var hasUsableFreshCache: Bool {
+        if !bundledBodies.isEmpty { return true }
         guard let cache else { return false }
         return cache.isUsable && Date().timeIntervalSince(cache.generatedAt) < Self.refreshInterval
     }
 
     var hasUsableCache: Bool {
-        cache?.isUsable == true
+        !bundledBodies.isEmpty || cache?.isUsable == true
     }
 
     func state(for bodyName: String, date: Date) -> EphemerisState? {
-        predictedOrbits[bodyName]?.state(at: Self.julianDayTDB(for: date))
+        if let state = bundledBodies[bodyName]?.state(at: date) {
+            return state
+        }
+        if let body = cache?.bodies[bodyName],
+           let first = body.samples.first?.julianDayTDB,
+           let last = body.samples.last?.julianDayTDB {
+            let julianDay = Self.julianDayTDB(for: date)
+            if (first...last).contains(julianDay), let state = body.state(at: julianDay) {
+                return state
+            }
+        }
+        if let state = secularMoonOrbits[bodyName]?.state(at: Self.julianDayTDB(for: date)) {
+            return state
+        }
+        return predictedOrbits[bodyName]?.state(at: Self.julianDayTDB(for: date))
     }
 
     func sceneSpeedAUPerSecond(for bodyName: String, date: Date) -> CGFloat? {
@@ -299,7 +575,7 @@ final class SolarSystemEphemerisStore {
         guard let state = state(for: bodyName, date: date) else { return nil }
         var velocity = state.velocityAUPerDay
 
-        if let centerID = cache?.bodies[bodyName]?.centerID,
+        if let centerID = centerID(for: bodyName),
            centerID != "10",
            let centerName = Self.bodyName(forHorizonsCenterID: centerID),
            let centerVelocity = sceneVelocityAUPerDay(for: centerName, date: date) {
@@ -312,7 +588,7 @@ final class SolarSystemEphemerisStore {
     func scenePosition(for bodyName: String, date: Date) -> SCNVector3? {
         guard let state = state(for: bodyName, date: date) else { return nil }
         let localPosition = Self.scenePosition(fromHorizonsEclipticAU: state.positionAU)
-        guard let centerID = cache?.bodies[bodyName]?.centerID,
+        guard let centerID = centerID(for: bodyName),
               centerID != "10"
         else { return localPosition }
         guard
@@ -339,12 +615,138 @@ final class SolarSystemEphemerisStore {
         )
     }
 
-    func orbitRingPositions(for bodyName: String, sampleCount: Int = 720) -> [SCNVector3] {
-        guard let orbit = predictedOrbits[bodyName] else { return [] }
+    func orbitRingPositions(for bodyName: String, date: Date, sampleCount: Int = 720) -> [SCNVector3] {
+        let centerID = centerID(for: bodyName) ?? "10"
+        if let moonOrbit = secularMoonOrbits[bodyName] {
+            return moonOrbit.ringPositions(
+                at: Self.julianDayTDB(for: date),
+                sampleCount: sampleCount
+            ).map(Self.scenePosition(fromHorizonsEclipticAU:))
+        }
+        let orbit: PredictedOrbit?
+        if let state = state(for: bodyName, date: date),
+           let mu = Self.gravitationalParameterAU3PerDay2(forCenterID: centerID) {
+            orbit = PredictedOrbit(
+                sample: EphemerisSample(
+                    julianDayTDB: Self.julianDayTDB(for: date),
+                    calendarDateTDB: "",
+                    positionAU: state.positionAU,
+                    velocityAUPerDay: state.velocityAUPerDay
+                ),
+                gravitationalParameterAU3PerDay2: mu
+            )
+        } else {
+            orbit = predictedOrbits[bodyName]
+        }
+        guard let orbit else { return [] }
         return orbit.ringPositions(sampleCount: sampleCount).map(Self.scenePosition(fromHorizonsEclipticAU:))
     }
 
+    /// Builds a one-period guide from actual date-evaluated ephemeris states,
+    /// rather than fitting one instantaneous Kepler ellipse. The requested
+    /// date is inserted as an explicit vertex so the rendered body and guide
+    /// share exactly the same state even when the coverage window has to move
+    /// against the 1950/2650 boundaries.
+    func trajectoryRingPositions(
+        for bodyName: String,
+        date: Date,
+        orbitalPeriod: TimeInterval,
+        sampleCount: Int = 2_048,
+        relativeTo centerBodyName: String? = nil
+    ) -> [SCNVector3] {
+        guard orbitalPeriod.isFinite, orbitalPeriod > 0, sampleCount >= 16 else {
+            return []
+        }
+
+        var start = date.addingTimeInterval(-orbitalPeriod / 2)
+        var end = start.addingTimeInterval(orbitalPeriod)
+        if let coverage = authoritativeCoverage(for: bodyName, relativeTo: centerBodyName) {
+            guard coverage.contains(date) else { return [] }
+            if start < coverage.lowerBound {
+                start = coverage.lowerBound
+                end = start.addingTimeInterval(orbitalPeriod)
+            }
+            if end > coverage.upperBound {
+                end = coverage.upperBound
+                start = end.addingTimeInterval(-orbitalPeriod)
+            }
+        }
+
+        let span = end.timeIntervalSince(start)
+        guard span > 0 else { return [] }
+        var epochs = (0...sampleCount).map {
+            start.addingTimeInterval(span * Double($0) / Double(sampleCount))
+        }
+        if date >= start, date <= end {
+            let insertionIndex = epochs.firstIndex { $0 >= date } ?? epochs.endIndex
+            if insertionIndex == epochs.endIndex ||
+                abs(epochs[insertionIndex].timeIntervalSince(date)) > 0.000_001 {
+                epochs.insert(date, at: insertionIndex)
+            } else {
+                epochs[insertionIndex] = date
+            }
+        }
+
+        var positions: [SCNVector3] = []
+        positions.reserveCapacity(epochs.count + 1)
+        for epoch in epochs {
+            let position: SCNVector3?
+            if let centerBodyName {
+                position = scenePosition(for: bodyName, date: epoch, relativeTo: centerBodyName)
+            } else {
+                position = scenePosition(for: bodyName, date: epoch)
+            }
+            guard let position else { return [] }
+            positions.append(position)
+        }
+        if let first = positions.first {
+            positions.append(first)
+        }
+        return positions
+    }
+
+    private func authoritativeCoverage(
+        for bodyName: String,
+        relativeTo centerBodyName: String?
+    ) -> ClosedRange<Date>? {
+        guard var coverage = bundledBodies[bodyName]?.coverage else { return nil }
+        if let centerBodyName, let centerCoverage = bundledBodies[centerBodyName]?.coverage {
+            let lower = max(coverage.lowerBound, centerCoverage.lowerBound)
+            let upper = min(coverage.upperBound, centerCoverage.upperBound)
+            guard lower <= upper else { return nil }
+            coverage = lower...upper
+        }
+        return coverage
+    }
+
+    /// Returns an affine transform for a canonical unit circle. Updating this
+    /// transform each render frame keeps one ring exactly on the current
+    /// osculating DE442 orbit without rebuilding its 1,024-vertex geometry.
+    func orbitRingTransform(for bodyName: String, date: Date) -> simd_float4x4? {
+        if let moonOrbit = secularMoonOrbits[bodyName] {
+            return moonOrbit.ringTransform(at: Self.julianDayTDB(for: date))
+        }
+        let centerID = centerID(for: bodyName) ?? "10"
+        if let state = state(for: bodyName, date: date),
+           let mu = Self.gravitationalParameterAU3PerDay2(forCenterID: centerID),
+           let orbit = PredictedOrbit(
+                sample: EphemerisSample(
+                    julianDayTDB: Self.julianDayTDB(for: date),
+                    calendarDateTDB: "",
+                    positionAU: state.positionAU,
+                    velocityAUPerDay: state.velocityAUPerDay
+                ),
+                gravitationalParameterAU3PerDay2: mu
+           ) {
+            return orbit.ringTransform()
+        }
+        return predictedOrbits[bodyName]?.ringTransform()
+    }
+
     func refreshIfNeeded() {
+        // The checked-in DE442 pack is the primary source. It is immutable,
+        // covers 1950-2650, and must never trigger periodic network traffic.
+        guard bundledBodies.isEmpty else { return }
         guard refreshTask == nil else { return }
         if let cache, Date().timeIntervalSince(cache.generatedAt) < Self.refreshInterval {
             return
@@ -370,7 +772,7 @@ final class SolarSystemEphemerisStore {
         // startup. Launch from valid data and refresh it independently.
         if hasUsableCache {
             progress(Self.bodyRequests.count, Self.bodyRequests.count, "Ready")
-            refreshIfNeeded()
+            if bundledBodies.isEmpty { refreshIfNeeded() }
             return
         }
 
@@ -382,10 +784,45 @@ final class SolarSystemEphemerisStore {
     }
 
     private func rebuildPredictedOrbits() {
-        predictedOrbits.removeAll(keepingCapacity: true)
-        guard let cache else { return }
-        let referenceJulianDay = Self.julianDayTDB(for: cache.generatedAt)
-        for (name, body) in cache.bodies {
+        var rebuiltOrbits: [String: PredictedOrbit] = [:]
+        var rebuiltSecularOrbits: [String: SecularMoonOrbit] = [:]
+        let referenceDate = Date()
+        let referenceJulianDay = Self.julianDayTDB(for: referenceDate)
+        rebuiltOrbits.reserveCapacity(bundledBodies.count + (cache?.bodies.count ?? 0))
+
+        for (name, body) in bundledBodies {
+            guard body.centerID != body.naifID,
+                  let sample = body.nearestSample(to: referenceDate),
+                  let mu = Self.gravitationalParameterAU3PerDay2(forCenterID: String(body.centerID)),
+                  let orbit = PredictedOrbit(
+                    sample: EphemerisSample(
+                        julianDayTDB: sample.unixSecondsUTC / 86_400.0 + 2_440_587.5,
+                        calendarDateTDB: "",
+                        positionAU: sample.positionAU,
+                        velocityAUPerDay: sample.velocityAUPerDay
+                    ),
+                    gravitationalParameterAU3PerDay2: mu
+                  )
+            else { continue }
+            rebuiltOrbits[name] = orbit
+            if let parameters = Self.oblatePlanetParameters(forCenterID: body.centerID),
+               let secularOrbit = SecularMoonOrbit(
+                    sample: EphemerisSample(
+                        julianDayTDB: sample.unixSecondsUTC / 86_400.0 + 2_440_587.5,
+                        calendarDateTDB: "",
+                        positionAU: sample.positionAU,
+                        velocityAUPerDay: sample.velocityAUPerDay
+                    ),
+                    gravitationalParameterAU3PerDay2: mu,
+                    planetPole: parameters.poleEclipticJ2000,
+                    j2: parameters.j2,
+                    equatorialRadiusAU: parameters.equatorialRadiusAU
+               ) {
+                rebuiltSecularOrbits[name] = secularOrbit
+            }
+        }
+
+        for (name, body) in cache?.bodies ?? [:] where rebuiltOrbits[name] == nil {
             guard
                 let mu = Self.gravitationalParameterAU3PerDay2(forCenterID: body.centerID),
                 let sample = body.samples.min(by: {
@@ -393,8 +830,57 @@ final class SolarSystemEphemerisStore {
                 }),
                 let orbit = PredictedOrbit(sample: sample, gravitationalParameterAU3PerDay2: mu)
             else { continue }
-            predictedOrbits[name] = orbit
+            rebuiltOrbits[name] = orbit
         }
+        // Replace the complete snapshot atomically. Trail and render updates
+        // can continue reading the previous valid solution while a refreshed
+        // cache is converted, instead of briefly seeing an empty dictionary.
+        predictedOrbits = rebuiltOrbits
+        secularMoonOrbits = rebuiltSecularOrbits
+    }
+
+    private func centerID(for bodyName: String) -> String? {
+        if let center = bundledBodies[bodyName]?.centerID { return String(center) }
+        return cache?.bodies[bodyName]?.centerID
+    }
+
+    private struct OblatePlanetParameters {
+        let poleEclipticJ2000: SIMD3<Double>
+        let j2: Double
+        let equatorialRadiusAU: Double
+    }
+
+    private static func oblatePlanetParameters(forCenterID centerID: Int32) -> OblatePlanetParameters? {
+        let rightAscensionDegrees: Double
+        let declinationDegrees: Double
+        let j2: Double
+        let radiusKilometers: Double
+        switch centerID {
+        case 499: (rightAscensionDegrees, declinationDegrees, j2, radiusKilometers) = (317.68143, 52.88650, 0.00196045, 3_396.19)
+        case 599: (rightAscensionDegrees, declinationDegrees, j2, radiusKilometers) = (268.056595, 64.495303, 0.0146966, 71_492)
+        case 699: (rightAscensionDegrees, declinationDegrees, j2, radiusKilometers) = (40.589, 83.537, 0.01629071, 60_268)
+        case 799: (rightAscensionDegrees, declinationDegrees, j2, radiusKilometers) = (257.311, -15.175, 0.0035107, 25_559)
+        case 899: (rightAscensionDegrees, declinationDegrees, j2, radiusKilometers) = (299.36, 43.46, 0.00340843, 24_764)
+        default: return nil
+        }
+        let rightAscension = rightAscensionDegrees * .pi / 180
+        let declination = declinationDegrees * .pi / 180
+        let equatorialPole = SIMD3<Double>(
+            cos(declination) * cos(rightAscension),
+            cos(declination) * sin(rightAscension),
+            sin(declination)
+        )
+        let obliquityJ2000 = 23.439291111 * .pi / 180
+        let eclipticPole = SIMD3<Double>(
+            equatorialPole.x,
+            equatorialPole.y * cos(obliquityJ2000) + equatorialPole.z * sin(obliquityJ2000),
+            -equatorialPole.y * sin(obliquityJ2000) + equatorialPole.z * cos(obliquityJ2000)
+        )
+        return OblatePlanetParameters(
+            poleEclipticJ2000: eclipticPole,
+            j2: j2,
+            equatorialRadiusAU: radiusKilometers / 149_597_870.7
+        )
     }
 
     private static let refreshInterval: TimeInterval = 10 * 24 * 60 * 60
@@ -625,6 +1111,76 @@ final class SolarSystemEphemerisStore {
             }
     }
 
+    private static func loadBundledDE442Pack() throws -> [String: BundledEphemerisBody] {
+        try loadBundledPack(resourceName: "SolarSystemDE442", magic: "SSDE4421")
+    }
+
+    private static func loadBundledPack(
+        resourceName: String,
+        magic: String
+    ) throws -> [String: BundledEphemerisBody] {
+        guard let url = Bundle.main.url(forResource: resourceName, withExtension: "bin") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        var reader = DE442BinaryReader(data: data)
+        guard try reader.readBytes(count: 8) == Data(magic.utf8) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+
+        let bodyCount = Int(try reader.readUInt32())
+        var result: [String: BundledEphemerisBody] = [:]
+        result.reserveCapacity(bodyCount)
+        for _ in 0..<bodyCount {
+            let nameLength = Int(try reader.readUInt16())
+            guard let name = String(
+                data: try reader.readBytes(count: nameLength),
+                encoding: .utf8
+            ) else {
+                throw CocoaError(.fileReadInapplicableStringEncoding)
+            }
+            let naifID = try reader.readInt32()
+            let centerID = try reader.readInt32()
+            let sampleCount = Int(try reader.readUInt32())
+            guard sampleCount >= 2, result[name] == nil else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            var samples: [BundledEphemerisBody.Sample] = []
+            samples.reserveCapacity(sampleCount)
+            var previousEpoch = -Double.infinity
+            for _ in 0..<sampleCount {
+                let epoch = try reader.readDouble()
+                let position = SIMD3(
+                    try reader.readDouble(),
+                    try reader.readDouble(),
+                    try reader.readDouble()
+                )
+                let velocity = SIMD3(
+                    try reader.readDouble(),
+                    try reader.readDouble(),
+                    try reader.readDouble()
+                )
+                guard epoch.isFinite, epoch > previousEpoch,
+                      position.x.isFinite, position.y.isFinite, position.z.isFinite,
+                      velocity.x.isFinite, velocity.y.isFinite, velocity.z.isFinite
+                else { throw CocoaError(.fileReadCorruptFile) }
+                samples.append(.init(
+                    unixSecondsUTC: epoch,
+                    positionAU: position,
+                    velocityAUPerDay: velocity
+                ))
+                previousEpoch = epoch
+            }
+            result[name] = BundledEphemerisBody(
+                naifID: naifID,
+                centerID: centerID,
+                samples: samples
+            )
+        }
+        guard reader.isAtEnd else { throw CocoaError(.fileReadCorruptFile) }
+        return result
+    }
+
     private static func loadCache() throws -> SolarSystemEphemerisCache {
         let data = try Data(contentsOf: cacheURL())
         let cache = try JSONDecoder().decode(SolarSystemEphemerisCache.self, from: data)
@@ -731,5 +1287,49 @@ final class SolarSystemEphemerisStore {
                 return "JPL Horizons returned incomplete vector data for \(body)."
             }
         }
+    }
+}
+
+private struct DE442BinaryReader {
+    let data: Data
+    private(set) var offset = 0
+    var isAtEnd: Bool { offset == data.count }
+
+    mutating func readBytes(count: Int) throws -> Data {
+        guard count >= 0, offset <= data.count - count else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        defer { offset += count }
+        return data.subdata(in: offset..<(offset + count))
+    }
+
+    mutating func readUInt16() throws -> UInt16 {
+        UInt16(littleEndian: try readInteger(UInt16.self))
+    }
+
+    mutating func readUInt32() throws -> UInt32 {
+        UInt32(littleEndian: try readInteger(UInt32.self))
+    }
+
+    mutating func readInt32() throws -> Int32 {
+        Int32(bitPattern: try readUInt32())
+    }
+
+    mutating func readDouble() throws -> Double {
+        Double(bitPattern: try readUInt64())
+    }
+
+    private mutating func readUInt64() throws -> UInt64 {
+        UInt64(littleEndian: try readInteger(UInt64.self))
+    }
+
+    private mutating func readInteger<T: FixedWidthInteger>(_ type: T.Type) throws -> T {
+        let size = MemoryLayout<T>.size
+        guard offset <= data.count - size else { throw CocoaError(.fileReadCorruptFile) }
+        let value = data.withUnsafeBytes { bytes in
+            bytes.loadUnaligned(fromByteOffset: offset, as: T.self)
+        }
+        offset += size
+        return value
     }
 }

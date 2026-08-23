@@ -1,0 +1,21 @@
+NASA mission replay models
+
+Voyager.usdz
+Used for Voyager 1 and Voyager 2, which NASA describes as identical twin spacecraft.
+Source: NASA Visualization Technology Applications and Development (VTAD)
+Page: https://science.nasa.gov/resource/voyager-3d-model/
+Asset: https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/v/Voyager.usdz
+
+Curiosity.usdz
+Source: NASA/JPL-Caltech
+Page: https://science.nasa.gov/resource/curiosity-rover-3d-model/
+Asset: https://assets.science.nasa.gov/content/dam/science/psd/mars/resources/usdz_files/24584_Curiosity_static.usdz
+
+Cassini-Huygens.usdz
+The NASA Cassini model includes the orbiter and attached Huygens probe geometry.
+Source: NASA Visualization Technology Applications and Development (VTAD)
+Page: https://science.nasa.gov/resource/cassini-3d-model/
+Asset: https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/c/Cassini.usdz
+
+NASA media usage guidance:
+https://www.nasa.gov/nasa-brand-center/images-and-media/

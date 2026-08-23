@@ -1,0 +1,11 @@
+USGS Astrogeology texture attribution
+
+Triton uses the USGS Astrogeology Science Center's Voyager 2 Global Color
+Mosaic 600 m browse image. The Astropedia product is public domain and asks
+users to cite its authors.
+
+Product page:
+https://astrogeology.usgs.gov/search/map/triton_voyager_2_global_color_mosaic_600m
+
+The bundled JPEG is unchanged. Full source and checksum details are recorded
+in Tools/USGSTextures.sources.json.

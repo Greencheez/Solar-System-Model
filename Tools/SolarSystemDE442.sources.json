@@ -1,0 +1,24 @@
+{
+  "asset": "SolarSystemDE442.bin",
+  "asset_sha256": "cd552c3cc6dfc566ae66ca3882b757f39ee96f9612e69f56c785a0a4dcc5f38f",
+  "coverage_utc": [
+    "1950-01-01T00:00:00Z",
+    "2650-01-24T00:00:00Z"
+  ],
+  "frame": "ECLIPJ2000",
+  "interpolation": "Cubic Hermite using stored position and velocity",
+  "source": {
+    "producer": "NASA/JPL Solar System Dynamics and NAIF",
+    "kernel": "de442.bsp",
+    "kernel_sha256": "8d5001fab315eeff222cc51f7cf7ffcdb43fb38fb9ac73ff09e09a5b361fd388",
+    "kernel_url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/spk/planets/de442.bsp",
+    "leapseconds_kernel": "naif0012.tls",
+    "leapseconds_sha256": "678e32bdb5a744117a467cd9601cd6b373f0e9bc9bbde1371d5eee39600a039b",
+    "leapseconds_url": "https://naif.jpl.nasa.gov/pub/naif/generic_kernels/lsk/naif0012.tls"
+  },
+  "notes": [
+    "The generated asset is a sampled derivative, not a renamed SPICE kernel.",
+    "Mars through Neptune use the DE442 planetary-system barycentres because DE442 does not contain their planet-centre states.",
+    "The Moon is Earth-relative; all other non-Sun records are heliocentric."
+  ]
+}

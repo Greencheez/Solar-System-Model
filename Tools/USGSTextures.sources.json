@@ -1,0 +1,21 @@
+{
+  "source": {
+    "name": "USGS Astrogeology Astropedia",
+    "publisher": "U.S. Geological Survey Astrogeology Science Center",
+    "informationURL": "https://astrogeology.usgs.gov/search/map/triton_voyager_2_global_color_mosaic_600m",
+    "usage": "Public domain; please cite authors"
+  },
+  "processing": {
+    "operation": "None; the catalogue's 1024-pixel JPEG browse product is bundled unchanged"
+  },
+  "assets": [
+    {
+      "body": "Triton",
+      "file": "Neptune - Triton.jpg",
+      "dimensions": "1024x512",
+      "sha256": "eda20ca788761b01cb0d986bf1c74a43d583789554d5fdea223c9fe924a33423",
+      "productURL": "https://astrogeology.usgs.gov/search/map/triton_voyager_2_global_color_mosaic_600m",
+      "downloadURL": "https://astrogeology.usgs.gov/ckan/dataset/445b4c39-e87a-4e4d-88a8-e48d8e755c5c/resource/de0ba9f1-303e-4e5f-a99a-3201fba9a764/download/triton_voyager2_clrmosaic_1024.jpg"
+    }
+  ]
+}

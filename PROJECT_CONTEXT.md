@@ -1,234 +1,221 @@
-# Solar System Model - Project Context
+# Solar System Model — Project Context
 
 ## Purpose
 
-Solar System Model is a macOS SwiftUI and SceneKit application that presents a
-navigable, three-dimensional model of the Solar System. The long-term goal is
-to represent celestial bodies, distances, sizes, orbital motion, and time as
-accurately as practical while retaining smooth navigation and useful visual
-guides across an enormous range of scales.
+Solar System Model is a macOS SwiftUI and SceneKit application for navigating
+date-accurate celestial systems at astronomical scale. Accuracy comes from
+bundled authoritative ephemerides where available; visual enlargement is used
+only where true-scale objects would be impractical to see or select.
 
-This file records the project's history, product decisions, and working
-expectations. The source code remains the authoritative description of the
-current implementation.
+The source code is authoritative. This document records the architecture,
+product rules, data provenance, and verification expectations that should be
+preserved by future work.
 
-## Development Environment
+## Project and Repository
 
-- The project is an Xcode macOS application.
-- The interface uses SwiftUI, with SceneKit providing the 3D simulation.
-- The project has been developed and tested with Xcode 26.
-- The main project file is `Solar System Model.xcodeproj`.
-- Most simulation and interface behavior currently lives in
-  `Solar System Model/ContentView.swift`.
-- The project is tracked with Git and connected to:
-  `https://github.com/Greencheez/Solar-System-Model`
+- Xcode project: `Solar System Model.xcodeproj`
+- Main scene/UI implementation: `Solar System Model/ContentView.swift`
+- Solar ephemeris implementation: `Solar System Model/HorizonsEphemeris.swift`
+- Mission replay implementation: `Solar System Model/VoyagerSPICEEphemeris.swift`
+- Unit tests: `Solar System ModelTests/Solar_System_ModelTests.swift`
+- GitHub: `https://github.com/Greencheez/Solar-System-Model`
+- Current platform: macOS, using SwiftUI and SceneKit
+- Simulation distance scale: one SceneKit unit equals one astronomical unit
 
-## Development History
+## Current Interface
 
-The application began as a navigable star-filled skybox. Mouse or trackpad
-dragging was added for camera look, with WASD movement and additional vertical
-movement controls.
+The simulation uses three compact, independently collapsible black panels:
 
-The scene was then changed into a large spherical sky environment containing a
-Solar System model at the starting location. The original unrelated scene
-objects were removed.
+- Top toolbar: system selector, mode title, speed, UTC time, slower/faster,
+  pause/resume, and reset.
+- Left panel: lock-on objects and modifiers, including moon trails and
+  lightspeed movement.
+- Right panel: mission replays, sorted alphabetically.
 
-The Sun, planets, orbital paths, rotations, and three-dimensional orbital
-inclinations were added. Orbital guide rings were made to match the actual
-tilted paths of their associated bodies.
+Mode and system transitions show a loading overlay until the replacement scene
+has rendered its first frame. Missions are additive: entering a replay retains
+the complete normal Solar System, moons, trajectory guides, labels, asteroid
+belts, and controls, then adds the selected spacecraft and its progressive
+trail.
 
-The simulation scale was standardized so one SceneKit simulation unit
-represents one astronomical unit. Planetary radii, orbital distances, and
-orbital periods were converted to that scale without intentionally rounding
-the underlying values.
+## Time and Navigation
 
-The simulation clock begins at midnight UTC on June 1, 2026. Time acceleration
-can be increased or decreased while camera movement remains independent of
-simulation time. The supported acceleration range is currently 1x through
-1,000,000,000x.
+- Live mode begins at the current UTC date. Mission modes begin at their first
+  bundled spacecraft sample and stop at their final sample.
+- Time acceleration ranges from 1x to 1,000,000,000x when unlocked and is
+  capped at 100,000x while locked. Locking while above that value lowers it.
+- Pause freezes simulation time without disabling camera input.
+- The renderer owns simulation time and advances it from monotonic system
+  uptime. Delayed frames therefore cannot lose high-warp elapsed time.
+- HUD clock delivery is latest-value coalesced, and its UTC formatter is
+  cached, preventing a backlog of stale SwiftUI updates during movement.
+- Normal camera translation is based on real elapsed time. Its displayed speed
+  is divided by time warp because the HUD reports distance per simulated
+  second.
+- Lightspeed mode commands 299,792.458 km/s per simulated second, so real-time
+  translation increases with the warp factor while the HUD continues to show
+  light speed.
+- Adaptive movement speed is proportional to distance from the nearest
+  rendered surface. Detailed streamed asteroids participate in this distance.
+- The Solar System movement boundary is 500 AU. Alpha Centauri has a 30,000 AU
+  navigation boundary for its wide stellar architecture.
+- Fresh live and replay scenes spawn with the camera facing Earth.
 
-Earth's Moon and the major moons of the other planets were added using the same
-real-scale approach. Non-Earth moon systems are loaded only when the camera is
-near their parent planet to reduce rendering and scene-construction cost.
+## Lock-On and Labels
 
-The application later gained a star-system selector. Solar System is the fully
-implemented system. Alpha Centauri, Barnard's Star, Sirius, and Epsilon Eridani
-exist as destinations and placeholders for future accurate system data.
-
-The main asteroid belt and Kuiper belt were added with deterministic procedural
-generation. They use inexpensive distant representations and stream nearby
-individual objects only when needed.
-
-## Current Simulation Behavior
-
-### Navigation
-
-- Mouse or trackpad dragging controls camera direction.
-- WASD controls forward, backward, and lateral movement.
-- Q and E provide vertical movement.
-- Scrolling gives a smaller forward or backward movement nudge.
-- The camera's adaptive speed is determined only by its distance from the
-  nearest rendered object's surface.
-- The speed relationship is asymptotic: movement becomes fast in empty space
-  and increasingly precise near an object.
-- Planetary orbital velocity and time acceleration do not add to camera speed.
-- Streamed, individually rendered asteroids also participate in the
-  nearest-object speed calculation.
-
-### Object Locking
-
-- Locking is controlled through the object menu rather than by clicking labels.
-- The menu intentionally contains the Sun, planets, and Earth's Moon.
-- A locked object is followed as it moves.
-- Locking moves the camera to a useful nearby position and keeps it moving with
-  the selected body.
-- The selected object's label becomes red.
-- Locking remains active until explicitly disabled in the menu.
-
-### Labels and Markers
-
-- The Sun, planets, and Earth's Moon have persistent name labels.
-- Labels maintain a stable apparent size on screen instead of shrinking with
+- Lock-on is selected from the left panel. The active target label is red and
+  every other label is reconciled to white on each rendered frame.
+- Initial lock distance is ten times the target's rendered radius. The camera
+  near plane also scales down for tiny targets.
+- A locked camera stores a target-relative offset. Keyboard, scroll, and drag
+  input change only this offset; the renderer alone combines it with the
+  current target position. This prevents high-warp probes or planets from
+  mixing positions from two timing loops.
+- Labels use billboarded text and are positioned in camera-up space just above
+  the rendered surface. Their attachment clearance does not grow with camera
   distance.
-- Moon labels are significantly smaller than planet labels.
-- Other moons and their labels appear with their lazily loaded moon systems.
-- Detailed asteroids have no names.
-- When detailed asteroid rendering replaces the distant belt effect, each
-  asteroid receives a tiny white visual marker.
-- Asteroid markers remain a stable apparent size on screen and are positioned
-  above their asteroids.
+- Planet and probe labels share the same apparent screen-size factor. A probe
+  label's authored world-space text remains several times smaller than the
+  displayed probe and grows through normal distance compensation.
+- Moon names use a smaller screen-size factor and fade in exact synchronization
+  with their orbital guides.
+- Solar System inner-planet labels finish fading at 60 AU; the Sun and outer
+  planets finish at 200 AU. Alpha Centauri planet labels finish at 5,000 AU,
+  ordinary stellar labels at 12,000 AU, and Alpha Centauri A/Proxima at 20,000
+  AU. Barnard-system planets finish at 1 AU and its star at 2 AU.
 
-### Scale and Motion
+## Solar-System Ephemeris
 
-- One simulation unit equals one astronomical unit.
-- Body sizes and orbital distances are represented relative to that scale.
-- Planet and moon motion is computed from elapsed simulation time and orbital
-  periods.
-- At 1x, celestial motion is intended to proceed at real-world speed.
-- Time acceleration multiplies celestial motion but does not affect navigation.
-- The HUD displays simulation time continuously and camera speed in kilometers
-  per second.
+`Solar System Model/SolarSystemDE442.bin` is the primary runtime source. It is
+a checked-in, offline pack generated from the official JPL DE442 SPK and NAIF
+leap-second kernel, covering 1950-01-01 through 2650-01-24 in geometric
+ECLIPJ2000 coordinates. Position and velocity samples are interpolated with
+cubic Hermite curves. See `SOLAR_SYSTEM_EPHEMERIS_GUIDE.md` and
+`Tools/SolarSystemDE442.sources.json` for intervals, provenance, and caveats.
 
-### Moons
+- Planets and Earth's Moon are placed from the shared date-driven provider in
+  live mode and every mission replay.
+- Mars through Neptune use DE442 system-barycentre states for the long-span
+  heliocentric solution, as documented by the asset manifest.
+- Dates outside the bundled range use boundary-anchored osculating
+  extrapolation and are not represented as DE442-equivalent accuracy.
+- The old JPL Horizons JSON cache remains only as migration/emergency fallback;
+  runtime normally requires no network call.
+- Smaller moons use bundled Horizons J2000 osculating anchors propagated with
+  a two-body ellipse and dominant parent-J2 nodal/apsidal precession. This is a
+  deliberate compact approximation rather than a claim of full n-body SPICE
+  precision.
 
-- Earth's Moon is always available and always has its name label.
-- Other moon systems are preloaded before they become visible.
-- Moon construction is spread over multiple frames to avoid a single loading
-  hitch.
-- Their bodies, names, and orbit guides fade or appear when the camera reaches
-  the relevant planet.
-- Distant moon systems are unloaded to control scene complexity.
-- The object-locking menu deliberately excludes moons other than Earth's Moon.
+## Orbit Guides and Motion
 
-### Asteroid and Kuiper Belts
+- Planet and Earth-Moon guide lines use the DE442 trajectory-ring style. Each
+  line is generated from the same state provider and date as its body, so the
+  body lies exactly on the rendered trajectory.
+- Rings refresh when date drift would make the existing osculating trajectory
+  stale. Existing-ring rebuilds are globally staggered to avoid pulsating
+  high-warp frame loads; initial or missing rings are built immediately.
+- Smaller moon guides use the same secular state model as their moon bodies.
+- Body spin periods and axes are kept separate from orbital transforms so a
+  star's rotation cannot rotate its planetary frame.
+- Moon trails are optional, glowing, absolute histories under the stable system
+  root. They remain behind as the planet/moon system travels and are destroyed
+  safely in bounded batches when disabled.
 
-- The main asteroid belt and Kuiper belt use deterministic generation.
-- A given seed and sector always recreate the same asteroid arrangement; the
-  application does not store a persistent record for every asteroid.
-- At long range, each belt is represented as a low-cost point cloud.
-- Near a belt, angular sectors around the camera are generated incrementally.
-- At most one missing sector is constructed per streaming update to reduce
-  frame hitches.
-- Nearby objects switch between lower- and higher-detail shared geometry based
-  on distance.
-- Once detailed sectors are available, the overlapping distant point-cloud
-  representation is hidden.
-- Detailed sectors are discarded after the camera leaves their useful range.
-- Individual asteroids are intentionally unlabeled and have no orbit guides.
+## Mission Replays
 
-### Sky and Reset
+Implemented missions are Cassini–Huygens, Mars Curiosity, Voyager 1, and
+Voyager 2. Mission binaries contain spacecraft-only geometric ECLIPJ2000
+states. All celestial bodies come from the shared DE442/secular-moon provider.
+Runtime is offline and deterministic; CSPICE and downloads are asset-generation
+steps.
 
-- The scene uses a spherical star background with a uniform dark color.
-- Stars are designed to look like points of starlight rather than a color
-  gradient.
-- The sky sphere follows the camera, preventing the user from reaching its
-  edge.
-- Reset restores the simulation, camera, locks, time state, streamed content,
-  and scene to their initial configuration.
+Each spacecraft:
 
-## Performance Direction
+- uses a bundled NASA model when available;
+- is normalized to a common visible 10 km displayed diameter while retaining
+  actual physical-size metadata;
+- is lockable and has a planet-sized apparent nametag just above it;
+- draws only the completed portion of its path plus a short interpolated live
+  tip, so the trail remains attached and smooth;
+- clamps replay time to exact bundled mission coverage.
 
-Performance has been a recurring concern because the simulation spans many
-objects and extreme viewing distances.
+Curiosity begins just after launch and ends before atmospheric entry. The
+Cassini–Huygens replay follows the bundled interplanetary/mission coverage; any
+future landing replay must likewise end before atmospheric entry rather than
+inventing an atmospheric trajectory unsupported by the selected SPK.
 
-The preferred architecture is:
+New missions must follow `MISSION_REPLAY_GUIDE.md`, record source URLs and
+hashes, reuse `MissionReplayEphemerisStore`, and add regression coverage.
 
-- Cache or retain direct SceneKit node references when practical instead of
-  repeatedly searching the full scene tree by name.
-- Avoid routing continuously changing simulation state through SwiftUI when it
-  can be updated directly in the SceneKit view.
-- Throttle HUD-only state updates when full display-frequency updates are not
-  visually necessary.
-- Use inexpensive billboard or plane-based labels instead of large quantities
-  of tessellated 3D text when expanding the object count.
-- Cache procedurally generated textures and shared geometries.
-- Load expensive moon, asteroid, and future small-body content only near the
-  camera.
-- Spread scene construction over multiple frames.
-- Keep deterministic procedural generation so dense populations can be
-  recreated without storing every object.
+## Other Star Systems
 
-Some existing code may still use recursive name lookups or other older
-patterns. Future optimization should preserve behavior while progressively
-moving hot per-frame paths toward cached references.
+Alpha Centauri, Barnard's Star, Sirius, and Epsilon Eridani are implemented as
+navigable catalogued systems rather than placeholders. Their adopted orbital
+solutions, star properties, and source notes are recorded in
+`STAR_SYSTEM_DATA_SOURCES.md` and represented by the catalogue definitions in
+`ContentView.swift`.
 
-## Product and Implementation Expectations
+- A floating-origin root keeps camera and nearby geometry numerically stable.
+- Planets move along fixed host-relative orbital guide geometry; star spin does
+  not rotate those guides.
+- Epsilon Eridani includes inclined inner, intermediate, and outer debris
+  structures using the adopted measured plane.
+- Every system uses the same two-level belt approach and streams nearby marked
+  objects in the belt's own plane.
+- Unresolved bodies use distinct generated predicted textures. Extra-solar
+  stars use color-matched stellar materials.
+- Catalogue data is necessarily less exact than Solar System DE442 data and
+  must not be presented as equivalent ephemeris precision.
 
-- Preserve real-scale relationships unless a visual minimum is explicitly
-  necessary to keep an object renderable.
-- Do not silently change user-adjusted values unless the requested feature
-  requires it.
-- Keep orbital speeds based on precise values rather than deliberately rounded
-  approximations.
-- Camera movement must remain independent of celestial time acceleration.
-- Visual guides must not replace or alter the underlying textured celestial
-  bodies.
-- Favor smooth transitions and preloading over sudden work at visibility
-  thresholds.
-- New dense populations should use level of detail, instancing, batching,
-  streaming, or deterministic procedural generation rather than creating the
-  entire population as independent high-detail nodes.
-- Keep explanatory comments in `ContentView.swift`, especially around major
-  sections and adjustable behavior.
-- After editing `ContentView.swift`, update the editable variable line index at
-  the bottom so its line references remain accurate.
-- Avoid deleting, rewriting, or reverting unrelated project files and
-  user-authored changes.
+## Asteroid and Debris Belts
+
+- Distant belts are deterministic, batched point clouds with distance-adjusted
+  opacity and size so projected density stays dense without becoming brighter
+  when zooming out.
+- Near a belt, camera-adjacent angular sectors are generated incrementally.
+  Detailed asteroids use shared low/high-detail geometry and slightly enlarged
+  constant-screen markers.
+- At most one missing sector is built per streaming update. Old sectors unload
+  outside their useful range.
+- The distant layer hides only after detailed replacements are ready, avoiding
+  an empty belt during transition.
+- This same pipeline is used in the Solar System and all catalogued systems.
+
+## Textures and Models
+
+- Solar System bodies use checked-in textures sourced from NASA, USGS
+  Astrogeology, Solar System Scope, and documented supplementary sources.
+- Source manifests in `Tools/*.sources.json` record provenance and hashes.
+- Known mapped moons use photographic/cartographic textures. Unresolved moons
+  and extra-solar planets use deterministic generated textures based on their
+  expected class and coloration.
+- The sky uses the bundled NASA star background when available, with a
+  procedural fallback.
+- Mission model provenance is recorded in
+  `Tools/NASAMissionModels.sources.json`.
+
+## Performance and Implementation Rules
+
+- Keep simulation truth in SceneKit/runtime stores rather than routing hot
+  per-frame transforms through SwiftUI.
+- Use one transform generation per render frame for bodies, lock camera,
+  labels, orbit visibility, and trails.
+- Prefer cached or direct references in hot paths and deterministic
+  reconstruction for dense populations.
+- Load moons and asteroid detail lazily and spread construction over frames.
+- Avoid implicit SceneKit actions on date-driven transforms.
+- Preserve unrelated user changes in a dirty worktree.
+- Keep the editable variable line index at the bottom of `ContentView.swift`
+  current after edits that move indexed definitions.
+- Do not claim more precision than the underlying source supports.
 
 ## Verification Workflow
 
-After meaningful code changes:
+For meaningful changes:
 
-1. Build the macOS target with `xcodebuild`.
-2. Resolve compiler errors and relevant warnings introduced by the change.
+1. Build the macOS target with a temporary Derived Data path.
+2. Run `Solar System ModelTests` and add focused regression tests.
 3. Run `git diff --check`.
-4. Review Git status without reverting unrelated modifications.
-5. Test interaction and visual behavior in the running application when the
-   change cannot be adequately verified by compilation alone.
-
-The standard command-line build uses the `Solar System Model` scheme and a
-temporary Derived Data directory.
-
-## Git Context
-
-The project is initialized as a Git repository and has a GitHub remote. The
-normal workflow is to review changes, commit locally with a descriptive message,
-and push the current branch to GitHub. Existing uncommitted work should be
-treated as user-owned and preserved unless the user explicitly asks for it to
-be changed or discarded.
-
-## Future Expansion
-
-Likely future work includes:
-
-- Accurate objects and orbital data for the placeholder star systems.
-- Additional dwarf planets, comets, asteroids, and trans-Neptunian objects.
-- More scalable node-reference caching and rendering architecture.
-- Better level-of-detail transitions for extremely small bodies.
-- Further texture and lighting improvements.
-- More extensive profiling as the number of simulated objects grows.
-
-When adding another star system, it should occupy its own simulation area and
-follow the same principles as the Solar System: explicit scale, accurate body
-data, correct time-based motion, adaptive navigation, and streamed detail where
-object counts are large.
+4. Inspect changed and untracked assets, including file sizes and provenance.
+5. Manually exercise visual behavior that cannot be proven by unit tests.
+6. Commit with a descriptive message and push `main` when explicitly asked.

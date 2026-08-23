@@ -1,0 +1,28 @@
+{
+  "assets": [
+    {
+      "file": "Solar System Model/Models/NASA/Voyager.usdz",
+      "missions": ["Voyager 1", "Voyager 2"],
+      "page": "https://science.nasa.gov/resource/voyager-3d-model/",
+      "source": "https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/v/Voyager.usdz",
+      "credit": "NASA Visualization Technology Applications and Development (VTAD)",
+      "sha256": "4f8c8299c7259a5870f009c401967cd667e2741640cbead4ccb15c774545b5f3"
+    },
+    {
+      "file": "Solar System Model/Models/NASA/Curiosity.usdz",
+      "missions": ["Mars Curiosity"],
+      "page": "https://science.nasa.gov/resource/curiosity-rover-3d-model/",
+      "source": "https://assets.science.nasa.gov/content/dam/science/psd/mars/resources/usdz_files/24584_Curiosity_static.usdz",
+      "credit": "NASA/JPL-Caltech",
+      "sha256": "46964f05e9def31ac8b606c11d2c0cb0412aa28b9356e29d736f294e0674ec4d"
+    },
+    {
+      "file": "Solar System Model/Models/NASA/Cassini-Huygens.usdz",
+      "missions": ["Cassini-Huygens"],
+      "page": "https://science.nasa.gov/resource/cassini-3d-model/",
+      "source": "https://assets.science.nasa.gov/content/dam/science/psd/solar/2023/09/c/Cassini.usdz",
+      "credit": "NASA Visualization Technology Applications and Development (VTAD)",
+      "sha256": "38b68fa3ff8ab05296d9afd7769c4bcca829055700e7b87ea632e22e3ffabac9"
+    }
+  ]
+}

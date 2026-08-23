@@ -26,18 +26,9 @@ AU_KM = 149_597_870.7
 DAY_SECONDS = 86_400.0
 MAGIC = b"VGR1SPK1"
 
-OBJECTS = (
-    ("Voyager 1", -31),
-    ("Mercury", 199),
-    ("Venus", 299),
-    ("Earth", 399),
-    ("Moon", 301),
-    ("Mars", 4),
-    ("Jupiter", 5),
-    ("Saturn", 6),
-    ("Uranus", 7),
-    ("Neptune", 8),
-)
+# The shared DE442 asset supplies celestial bodies in both live and replay
+# modes. This pack therefore owns only the Voyager trajectory.
+OBJECTS = (("Voyager 1", -31),)
 
 
 def utc_unix_seconds(et: float) -> float:

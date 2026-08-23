@@ -10,8 +10,9 @@ changing or replacing the normal Solar System simulation.
   time-warp controls, and lock-on must continue to work.
 - The replay clock starts at the first valid spacecraft sample and stops at the
   final bundled sample. Leaving replay mode returns to a newly built live scene.
-- Spacecraft and relevant celestial bodies must use states from the same SPICE
-  frame, observer, aberration setting, and epoch.
+- Spacecraft and celestial bodies must use compatible geometric ECLIPJ2000
+  states. Celestial positions always come from the shared DE442 provider;
+  mission packs contain only their spacecraft.
 - A replay spacecraft is a lockable scene node with a label. Its trail grows
   only up to the current replay time, with a short live segment joining the last
   completed sample to the interpolated spacecraft position.
@@ -23,9 +24,9 @@ changing or replacing the normal Solar System simulation.
 1. Obtain mission SPKs and supporting kernels from the official NAIF archive.
 2. Record every source URL and SHA-256 digest in
    `Tools/<MissionName>.sources.json`.
-3. Determine the true overlap in kernel coverage for the spacecraft and every
-   celestial body required by the replay. Never silently extrapolate beyond
-   coverage.
+3. Determine the true spacecraft-kernel coverage. Never silently extrapolate
+   the spacecraft beyond that coverage. The shared 1950-2650 DE442 asset owns
+   the solar-system coverage independently.
 4. Use the project's existing coordinate convention unless a migration is
    deliberately planned:
    - frame: `ECLIPJ2000`
@@ -49,8 +50,7 @@ changing or replacing the normal Solar System simulation.
 4. Validate before adding UI:
    - binary magic and complete reads;
    - monotonically increasing epochs;
-   - at least two samples per included body;
-   - identical start/stop coverage where shared-body playback requires it;
+   - at least two spacecraft samples;
    - finite position and velocity values;
    - known closest-approach geometry against a direct CSPICE query;
    - source and generated-asset SHA-256 digests.
@@ -66,7 +66,8 @@ changing or replacing the normal Solar System simulation.
    - menu/title text;
    - spacecraft node name and NAIF ID;
    - bundle resource and binary magic/version;
-   - rendered placeholder radius and trail color;
+   - actual physical-size metadata, the shared 10 km visible envelope, and
+     trail color;
    - start/stop dates derived from the loaded samples.
 3. Loading must fail closed with a useful error if the resource is missing,
    corrupt, version-mismatched, incomplete, or contains invalid time ordering.
@@ -93,9 +94,12 @@ Integration points currently located in `ContentView.swift` are:
    replay stop date, spacecraft lock-menu name, and displayed title.
 4. In `addSolarSystem`, always build the complete standard scene first, then
    add only the selected spacecraft, label, full trail geometry, and trail tip.
-5. In `applySimulationTime`, use replay-pack celestial states where present and
-   retain the normal Horizons/predicted state as the fallback for bodies absent
-   from that pack. Update only the selected spacecraft and its trail.
+   Normalize the NASA model to the shared 10 km displayed diameter. Give its
+   label the same apparent-size factor as planet labels while keeping the
+   authored glyph several times smaller than the spacecraft envelope.
+5. In `applySimulationTime`, place every celestial body with
+   `SolarSystemEphemerisStore` and update only the selected spacecraft and its
+   trail from `MissionReplayEphemerisStore`.
 6. In the renderer, clamp elapsed time to the descriptor's coverage.
 7. In the speed HUD, read the locked spacecraft velocity from the active replay
    provider.
@@ -107,7 +111,7 @@ Integration points currently located in `ContentView.swift` are:
 Add mission-specific tests following the Voyager 1 tests in
 `Solar_System_ModelTests.swift`:
 
-1. The pack loads, contains the expected bodies, and exposes valid coverage.
+1. The pack loads, contains exactly its spacecraft, and exposes valid coverage.
 2. One or more documented encounter epochs match direct CSPICE separation
    geometry within a tolerance justified by the sampling interval.
 3. Replay scene creation adds exactly one spacecraft, label, trail, and trail
@@ -126,7 +130,9 @@ Add mission-specific tests following the Voyager 1 tests in
 - Enter and leave the replay using the Missions panel.
 - Confirm the loading overlay covers each transition.
 - Pause, resume, reset, and exercise supported time warps.
-- Lock onto the spacecraft; test WASD/QE, drag orbit, and scroll zoom.
+- Lock onto the spacecraft; test WASD/QE, drag orbit, and scroll zoom at both
+  1x and high warp. Input must change only the target-relative camera offset;
+  the render frame owns absolute probe-follow placement.
 - Verify the spacecraft label stays centered and the speed/time HUD is stable.
 - Check launch and encounter dates against direct SPICE results.
 - Confirm the trail grows like a pencil line and never draws future segments.
