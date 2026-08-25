@@ -223,6 +223,7 @@ struct ContentView: View {
     @State private var isTopToolbarOpen = true
     @State private var isLockMenuOpen = true
     @State private var isMissionMenuOpen = true
+    @State private var isInfoArchivePresented = false
     @State private var showMoonTrails = false
     @State private var useLightspeedMovement = false
     @State private var lockedObjectName: String?
@@ -285,6 +286,14 @@ struct ContentView: View {
                     .padding(.top, isTopToolbarOpen ? 76 : 52)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .zIndex(20)
+            }
+
+            if isInfoArchivePresented {
+                InfoArchiveView(initialSystem: selectedStarSystem) {
+                    isInfoArchivePresented = false
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .zIndex(200)
             }
         }
         .task {
@@ -498,6 +507,21 @@ struct ContentView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
                 }
+
+                Divider()
+                    .overlay(.white.opacity(0.45))
+
+                Button {
+                    isInfoArchivePresented = true
+                } label: {
+                    Label("Object Archive", systemImage: "archivebox.fill")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .tint(.white)
+                .foregroundStyle(.black)
+                .help("Browse star systems, planets, moons, and other major objects")
             }
             .foregroundStyle(.white)
             .padding(12)
@@ -3719,6 +3743,7 @@ enum StarfieldSceneFactory {
 
         // Jupiter
         PlanetMoon(parentName: "Jupiter", name: "Metis", radius: au(21.5), orbitRadius: au(128_000), orbitDuration: days(0.29478), rotationDuration: days(0.29478), orbitTilt: SCNVector3(degrees(0.06), degrees(4), degrees(1)), axialTilt: 0),
+        PlanetMoon(parentName: "Jupiter", name: "Adrastea", radius: au(8.2), orbitRadius: au(129_000), orbitDuration: days(0.29826), rotationDuration: days(0.29826), orbitTilt: SCNVector3(degrees(0.03), degrees(-4), degrees(2)), axialTilt: 0),
         PlanetMoon(parentName: "Jupiter", name: "Amalthea", radius: au(83.5), orbitRadius: au(181_400), orbitDuration: days(0.49818), rotationDuration: days(0.49818), orbitTilt: SCNVector3(degrees(0.37), degrees(3), degrees(-3)), axialTilt: 0),
         PlanetMoon(parentName: "Jupiter", name: "Thebe", radius: au(49.3), orbitRadius: au(221_900), orbitDuration: days(0.67454), rotationDuration: days(0.67454), orbitTilt: SCNVector3(degrees(1.08), degrees(-6), degrees(1)), axialTilt: 0),
         PlanetMoon(parentName: "Jupiter", name: "Io", radius: au(1_821.6), orbitRadius: au(421_700), orbitDuration: days(1.76914), rotationDuration: days(1.76914), orbitTilt: SCNVector3(degrees(0.04), degrees(2), degrees(-1)), axialTilt: 0),
@@ -3727,7 +3752,6 @@ enum StarfieldSceneFactory {
         PlanetMoon(parentName: "Jupiter", name: "Callisto", radius: au(2_410.3), orbitRadius: au(1_882_700), orbitDuration: days(16.68902), rotationDuration: days(16.68902), orbitTilt: SCNVector3(degrees(0.28), degrees(-6), degrees(3)), axialTilt: 0),
         PlanetMoon(parentName: "Jupiter", name: "Himalia", radius: au(85.0), orbitRadius: au(11_460_000), orbitDuration: days(250.56), rotationDuration: days(0.4), orbitTilt: SCNVector3(degrees(27.5), degrees(3), degrees(-6)), axialTilt: 0),
         PlanetMoon(parentName: "Jupiter", name: "Elara", radius: au(43.0), orbitRadius: au(11_740_000), orbitDuration: days(259.64), rotationDuration: days(0.5), orbitTilt: SCNVector3(degrees(28.2), degrees(-5), degrees(4)), axialTilt: 0),
-        PlanetMoon(parentName: "Jupiter", name: "Pasiphae", radius: au(30.0), orbitRadius: au(23_624_000), orbitDuration: days(743.63), rotationDuration: days(0.4), orbitTilt: SCNVector3(degrees(151.4), degrees(7), degrees(-5)), axialTilt: 0),
 
         // Saturn
         PlanetMoon(parentName: "Saturn", name: "Mimas", radius: au(198.2), orbitRadius: au(185_539), orbitDuration: days(0.94242), rotationDuration: days(0.94242), orbitTilt: SCNVector3(degrees(1.57), degrees(4), degrees(-2)), axialTilt: 0),
@@ -3742,6 +3766,11 @@ enum StarfieldSceneFactory {
         PlanetMoon(parentName: "Saturn", name: "Janus", radius: au(89.5), orbitRadius: au(151_460), orbitDuration: days(0.69466), rotationDuration: days(0.69466), orbitTilt: SCNVector3(degrees(0.16), degrees(4), degrees(-2)), axialTilt: 0),
 
         // Uranus
+        PlanetMoon(parentName: "Uranus", name: "Cressida", radius: au(41.0), orbitRadius: au(61_767), orbitDuration: days(0.46357), rotationDuration: -days(0.46357), orbitTilt: SCNVector3(degrees(0.01), degrees(2), degrees(-1)), axialTilt: 0),
+        PlanetMoon(parentName: "Uranus", name: "Desdemona", radius: au(35.0), orbitRadius: au(62_658), orbitDuration: days(0.47365), rotationDuration: -days(0.47365), orbitTilt: SCNVector3(degrees(0.11), degrees(-2), degrees(1)), axialTilt: 0),
+        PlanetMoon(parentName: "Uranus", name: "Juliet", radius: au(46.8), orbitRadius: au(64_358), orbitDuration: days(0.49307), rotationDuration: -days(0.49307), orbitTilt: SCNVector3(degrees(0.07), degrees(3), degrees(-2)), axialTilt: 0),
+        PlanetMoon(parentName: "Uranus", name: "Portia", radius: au(67.6), orbitRadius: au(66_097), orbitDuration: days(0.51320), rotationDuration: -days(0.51320), orbitTilt: SCNVector3(degrees(0.06), degrees(-3), degrees(2)), axialTilt: 0),
+        PlanetMoon(parentName: "Uranus", name: "Puck", radius: au(81.0), orbitRadius: au(86_004), orbitDuration: days(0.76183), rotationDuration: -days(0.76183), orbitTilt: SCNVector3(degrees(0.32), degrees(4), degrees(-2)), axialTilt: 0),
         PlanetMoon(parentName: "Uranus", name: "Miranda", radius: au(235.8), orbitRadius: au(129_900), orbitDuration: days(1.41348), rotationDuration: -days(1.41348), orbitTilt: SCNVector3(degrees(4.34), degrees(5), degrees(-2)), axialTilt: 0),
         PlanetMoon(parentName: "Uranus", name: "Ariel", radius: au(578.9), orbitRadius: au(190_900), orbitDuration: days(2.52038), rotationDuration: -days(2.52038), orbitTilt: SCNVector3(degrees(0.04), degrees(-4), degrees(3)), axialTilt: 0),
         PlanetMoon(parentName: "Uranus", name: "Umbriel", radius: au(584.7), orbitRadius: au(266_000), orbitDuration: days(4.14418), rotationDuration: -days(4.14418), orbitTilt: SCNVector3(degrees(0.13), degrees(3), degrees(-5)), axialTilt: 0),
@@ -3757,7 +3786,8 @@ enum StarfieldSceneFactory {
         PlanetMoon(parentName: "Neptune", name: "Hippocamp", radius: au(17.4), orbitRadius: au(105_283), orbitDuration: days(0.93620), rotationDuration: days(0.93620), orbitTilt: SCNVector3(degrees(0.06), degrees(-4), degrees(1)), axialTilt: 0),
         PlanetMoon(parentName: "Neptune", name: "Proteus", radius: au(210.0), orbitRadius: au(117_647), orbitDuration: days(1.12231), rotationDuration: days(1.12231), orbitTilt: SCNVector3(degrees(0.08), degrees(6), degrees(-3)), axialTilt: 0),
         PlanetMoon(parentName: "Neptune", name: "Triton", radius: au(1_353.4), orbitRadius: au(354_759), orbitDuration: days(5.87685), rotationDuration: -days(5.87685), orbitTilt: SCNVector3(degrees(156.9), degrees(-7), degrees(5)), axialTilt: degrees(157)),
-        PlanetMoon(parentName: "Neptune", name: "Nereid", radius: au(170.0), orbitRadius: au(5_513_400), orbitDuration: days(360.13), rotationDuration: days(0.48), orbitTilt: SCNVector3(degrees(7.23), degrees(8), degrees(-6)), axialTilt: 0)
+        PlanetMoon(parentName: "Neptune", name: "Nereid", radius: au(170.0), orbitRadius: au(5_513_400), orbitDuration: days(360.13), rotationDuration: days(0.48), orbitTilt: SCNVector3(degrees(7.23), degrees(8), degrees(-6)), axialTilt: 0),
+        PlanetMoon(parentName: "Neptune", name: "Halimede", radius: au(31.0), orbitRadius: au(16_611_000), orbitDuration: days(1_879.08), rotationDuration: -days(0.5), orbitTilt: SCNVector3(degrees(134.1), degrees(-8), degrees(6)), axialTilt: 0)
     ]
 
     static func makeCameraNode() -> SCNNode {
@@ -5006,6 +5036,70 @@ enum StarfieldSceneFactory {
         material.specular.contents = sceneColor(white: 0.18)
         material.shininess = 0.25
         return material
+    }
+
+    /// Builds a normalized copy of the same geometry and material used by the
+    /// live simulation. The archive can therefore present an object up close
+    /// without constructing a second full astronomical scene.
+    static func archivePreviewNode(named name: String) -> SCNNode? {
+        let container = SCNNode()
+        let bodyNode: SCNNode
+        let physicalRadius: CGFloat
+
+        let archiveBelts = beltDefinitions + cataloguedSystems.flatMap(\.belts)
+        if let belt = archiveBelts.first(where: { $0.id == name }) {
+            bodyNode = SCNNode(geometry: distantBeltGeometry(for: belt))
+            physicalRadius = belt.outerRadius
+        } else if name == "Sun" {
+            let geometry = SCNSphere(radius: sunRadius)
+            geometry.segmentCount = 96
+            geometry.firstMaterial = sunSurfaceMaterial()
+            bodyNode = SCNNode(geometry: geometry)
+            physicalRadius = sunRadius
+        } else if let planet = Planet.modelPlanets.first(where: { $0.name == name }) {
+            let geometry = SCNSphere(radius: planet.visualRadius)
+            geometry.segmentCount = 96
+            geometry.firstMaterial = planetSurfaceMaterial(for: planet)
+            bodyNode = SCNNode(geometry: geometry)
+            if let ring = planet.ring {
+                addPlanetaryRing(ring, to: bodyNode)
+            }
+            physicalRadius = planet.visualRadius
+        } else if let moon = satelliteMoons.first(where: { $0.name == name }) {
+            let renderedRadius = max(moon.radius, minimumRenderedMoonRadius)
+            let geometry = SCNSphere(radius: renderedRadius)
+            geometry.segmentCount = 96
+            geometry.firstMaterial = moonSurfaceMaterial(named: moon.name)
+            bodyNode = SCNNode(geometry: geometry)
+            physicalRadius = renderedRadius
+        } else if let star = cataloguedSystems.lazy.flatMap(\.stars).first(where: { $0.name == name }) {
+            let geometry = SCNSphere(radius: star.radius)
+            geometry.segmentCount = 96
+            geometry.firstMaterial = cataloguedStarMaterial(color: star.color)
+            bodyNode = SCNNode(geometry: geometry)
+            physicalRadius = star.radius
+        } else if let planet = cataloguedSystems.lazy.flatMap(\.planets).first(where: { $0.name == name }) {
+            let geometry = SCNSphere(radius: planet.radius)
+            geometry.segmentCount = 96
+            geometry.firstMaterial = cataloguedPlanetMaterial(for: planet)
+            bodyNode = SCNNode(geometry: geometry)
+            physicalRadius = planet.radius
+        } else if name == "Pluto" {
+            let radius = au(1_188.3)
+            let geometry = SCNSphere(radius: radius)
+            geometry.segmentCount = 96
+            geometry.firstMaterial = moonSurfaceMaterial(named: name)
+            bodyNode = SCNNode(geometry: geometry)
+            physicalRadius = radius
+        } else {
+            return nil
+        }
+
+        bodyNode.name = name
+        container.addChildNode(bodyNode)
+        let normalization = 1 / max(physicalRadius, 0.000_000_001)
+        container.scale = SCNVector3(normalization, normalization, normalization)
+        return container
     }
 
     private static func addSun(to solarSystem: SCNNode) {

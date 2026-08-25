@@ -916,9 +916,9 @@ final class SolarSystemEphemerisStore {
         BodyRequest(name: "Amalthea", id: "505", centerID: "599"),
         BodyRequest(name: "Himalia", id: "506", centerID: "599"),
         BodyRequest(name: "Elara", id: "507", centerID: "599"),
-        BodyRequest(name: "Pasiphae", id: "508", centerID: "599"),
         BodyRequest(name: "Thebe", id: "514", centerID: "599"),
         BodyRequest(name: "Metis", id: "516", centerID: "599"),
+        BodyRequest(name: "Adrastea", id: "515", centerID: "599"),
         BodyRequest(name: "Saturn", id: "699"),
         BodyRequest(name: "Mimas", id: "601", centerID: "699"),
         BodyRequest(name: "Enceladus", id: "602", centerID: "699"),
@@ -936,6 +936,11 @@ final class SolarSystemEphemerisStore {
         BodyRequest(name: "Umbriel", id: "702", centerID: "799"),
         BodyRequest(name: "Titania", id: "703", centerID: "799"),
         BodyRequest(name: "Oberon", id: "704", centerID: "799"),
+        BodyRequest(name: "Cressida", id: "709", centerID: "799"),
+        BodyRequest(name: "Desdemona", id: "710", centerID: "799"),
+        BodyRequest(name: "Juliet", id: "711", centerID: "799"),
+        BodyRequest(name: "Portia", id: "712", centerID: "799"),
+        BodyRequest(name: "Puck", id: "715", centerID: "799"),
         BodyRequest(name: "Neptune", id: "899"),
         BodyRequest(name: "Triton", id: "801", centerID: "899"),
         BodyRequest(name: "Nereid", id: "802", centerID: "899"),
@@ -945,6 +950,7 @@ final class SolarSystemEphemerisStore {
         BodyRequest(name: "Galatea", id: "806", centerID: "899"),
         BodyRequest(name: "Larissa", id: "807", centerID: "899"),
         BodyRequest(name: "Proteus", id: "808", centerID: "899"),
+        BodyRequest(name: "Halimede", id: "809", centerID: "899"),
         BodyRequest(name: "Hippocamp", id: "814", centerID: "899")
     ]
 

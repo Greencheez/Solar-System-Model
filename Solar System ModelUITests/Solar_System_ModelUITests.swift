@@ -23,12 +23,34 @@ final class Solar_System_ModelUITests: XCTestCase {
     }
 
     @MainActor
-    func testExample() throws {
-        // UI tests must launch the application that they test.
+    func testArchiveHeaderStaysFixedWhenSidebarCollapses() throws {
         let app = XCUIApplication()
         app.launch()
 
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
+        let archiveButton = app.buttons["Object Archive"]
+        XCTAssertTrue(archiveButton.waitForExistence(timeout: 15))
+        archiveButton.click()
+
+        let closeButton = app.buttons["Close Object Archive"]
+        let hideSidebarButton = app.buttons["Hide archive sidebar"]
+        XCTAssertTrue(closeButton.waitForExistence(timeout: 5))
+        XCTAssertTrue(hideSidebarButton.waitForExistence(timeout: 5))
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.exists)
+        XCTAssertGreaterThan(closeButton.frame.midX, window.frame.midX)
+        let headerY = closeButton.frame.minY
+
+        hideSidebarButton.click()
+        let showSidebarButton = app.buttons["Show archive sidebar"]
+        XCTAssertTrue(showSidebarButton.waitForExistence(timeout: 5))
+        XCTAssertEqual(closeButton.frame.minY, headerY, accuracy: 1)
+
+        showSidebarButton.click()
+        XCTAssertTrue(hideSidebarButton.waitForExistence(timeout: 5))
+        XCTAssertEqual(closeButton.frame.minY, headerY, accuracy: 1)
+
+        closeButton.click()
+        XCTAssertFalse(closeButton.waitForExistence(timeout: 2))
     }
 
     @MainActor

@@ -604,7 +604,7 @@ struct Solar_System_ModelTests {
     @Test @MainActor func bundledDE442Covers1950Through2650AndMatchesJ2000() throws {
         let store = SolarSystemEphemerisStore.shared
         #expect(store.bundledLoadingError == nil)
-        #expect(store.bundledBodies.count == 46)
+        #expect(store.bundledBodies.count == 52)
         let formatter = ISO8601DateFormatter()
         let start = try #require(formatter.date(from: "1950-01-01T00:00:00Z"))
         let stop = try #require(formatter.date(from: "2650-01-24T00:00:00Z"))
@@ -647,6 +647,109 @@ struct Solar_System_ModelTests {
             Double(anchorRing[0].z - laterRing[0].z)
         )
         #expect(simd_length(change) > 1e-8)
+    }
+
+    @Test @MainActor func everyOuterPlanetHasTenAnchoredMoons() throws {
+        let expectedParents = ["Jupiter", "Saturn", "Uranus", "Neptune"]
+        let formatter = ISO8601DateFormatter()
+        let epoch = try #require(formatter.date(from: "2000-01-01T00:00:00Z"))
+        let store = SolarSystemEphemerisStore.shared
+
+        for parent in expectedParents {
+            let moons = StarfieldSceneFactory.satelliteMoons.filter {
+                $0.parentName == parent
+            }
+            #expect(moons.count == 10)
+            for moon in moons {
+                #expect(store.bundledBodies[moon.name] != nil)
+                #expect(store.state(for: moon.name, date: epoch) != nil)
+            }
+        }
+
+        let restoredNames = [
+            "Adrastea", "Cressida", "Desdemona", "Juliet", "Portia", "Puck", "Halimede",
+        ]
+        for name in restoredNames {
+            #expect(StarfieldSceneFactory.satelliteMoons.contains { $0.name == name })
+        }
+    }
+
+    @Test @MainActor func archiveIncludesEveryObjectInTheOtherStarSystems() {
+        for system in StarfieldSceneFactory.cataloguedSystems {
+            let archivedNames = InfoArchiveView.archivedObjectNames(
+                for: system.starSystem
+            )
+            let simulatedNames = Set(
+                system.stars.map(\.name) +
+                system.planets.map(\.name) +
+                system.belts.map(\.id)
+            )
+
+            #expect(simulatedNames.isSubset(of: archivedNames))
+        }
+    }
+
+    @Test func canonicalXYOrbitRingMapsOntoTheOsculatingEllipse() {
+        let transform = PredictedOrbit.ringTransform(
+            semiMajorAxisAU: 2,
+            eccentricity: 0.25,
+            periapsisDirection: SIMD3(1, 0, 0),
+            transverseDirection: SIMD3(0, 1, 0)
+        )
+        let semiMinor = Float(2 * sqrt(1 - 0.25 * 0.25))
+
+        // canonicalOrbitRingPositions draws in X-Y. After the Horizons-to-
+        // SceneKit axis conversion, canonical +Y must therefore map onto the
+        // ellipse's transverse direction (SceneKit +Z in this example).
+        let periapsisPoint = transform * SIMD4<Float>(1, 0, 0, 1)
+        let transversePoint = transform * SIMD4<Float>(0, 1, 0, 1)
+        #expect(simd_distance(
+            SIMD3(periapsisPoint.x, periapsisPoint.y, periapsisPoint.z),
+            SIMD3<Float>(1.5, 0, 0)
+        ) < 1e-6)
+        #expect(simd_distance(
+            SIMD3(transversePoint.x, transversePoint.y, transversePoint.z),
+            SIMD3<Float>(-0.5, 0, semiMinor)
+        ) < 1e-6)
+    }
+
+    @Test @MainActor func everyOuterMoonPositionLiesOnItsRenderedOrbitGuide() throws {
+        let formatter = ISO8601DateFormatter()
+        let dates = try [
+            "2000-01-02T00:00:00Z",
+            "2025-01-02T00:00:00Z",
+            "2100-01-02T00:00:00Z",
+        ].map { try #require(formatter.date(from: $0)) }
+        let outerParents = Set(["Jupiter", "Saturn", "Uranus", "Neptune"])
+        let moons = StarfieldSceneFactory.satelliteMoons.filter {
+            outerParents.contains($0.parentName)
+        }
+        let store = SolarSystemEphemerisStore.shared
+
+        #expect(moons.count == 40)
+        for moon in moons {
+            for date in dates {
+                let state = try #require(store.state(for: moon.name, date: date))
+                let position = SolarSystemEphemerisStore.scenePosition(
+                    fromHorizonsEclipticAU: state.positionAU
+                )
+                let transform = try #require(
+                    store.orbitRingTransform(for: moon.name, date: date)
+                )
+                let canonicalPoint = simd_inverse(transform) * SIMD4<Float>(
+                    Float(position.x),
+                    Float(position.y),
+                    Float(position.z),
+                    1
+                )
+                let circleRadiusSquared =
+                    canonicalPoint.x * canonicalPoint.x +
+                    canonicalPoint.y * canonicalPoint.y
+
+                #expect(abs(circleRadiusSquared - 1) < 0.002)
+                #expect(abs(canonicalPoint.z) < 0.002)
+            }
+        }
     }
 
     @Test @MainActor func de442TrajectoryRingContainsTheExactDateSpecificPosition() throws {
